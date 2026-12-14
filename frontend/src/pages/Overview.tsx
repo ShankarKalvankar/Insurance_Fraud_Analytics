@@ -30,7 +30,7 @@ export default function Overview() {
         <Stat label="Total claimed" value={rupeesShort(kpis.total_claimed)} />
       </div>
       <p className="text-xs text-slate-500">
-        High = hybrid score ≥ {settings.risk_high_hybrid.toFixed(1)}, Medium ≥ {settings.risk_medium_hybrid.toFixed(0)} (hybrid = {Math.round(settings.hybrid_ml_weight * 100)}% ML percentile + {Math.round((1 - settings.hybrid_ml_weight) * 100)}% rule score). The cut-offs are editable settings, not fixed by the dataset.
+        High = hybrid score ≥ {settings.risk_high_hybrid.toFixed(1)}, Medium ≥ {settings.risk_medium_hybrid.toFixed(1)} (hybrid = {Math.round(settings.hybrid_ml_weight * 100)}% ML percentile + {Math.round((1 - settings.hybrid_ml_weight) * 100)}% rule score). Cut-offs come from validation data (High = cost-optimal, Medium = F2-optimal) and are editable settings.
       </p>
 
       <Card title="Claims and high-risk claims per month">
@@ -84,12 +84,14 @@ function RateBars({ rows }: { rows: { key: string; name: string; rate: number; n
 
 function ModelSummary({ m }: { m: ModelMetrics }) {
   const c = m.comparison
-  const rows: [string, Record<string, number>, boolean][] = [
-    ['Main: XGBoost, base features', c.main_base_xgboost, false],
-    ['Second: XGBoost, extended features', c.second_extended_xgboost, true],
+  const rows: [string, Record<string, number>, 'main' | 'baseline'][] = [
+    ['Main: XGBoost, extended features', c.main_extended_xgboost, 'main'],
+    ['Baseline: XGBoost, base features', c.baseline_base_xgboost, 'baseline'],
+    ['Main hybrid (70% ML + 30% rules)', c.main_hybrid, 'main'],
+    ['Baseline hybrid', c.baseline_hybrid, 'baseline'],
   ]
   return (
-    <Card title="Model comparison on the holdout (same claims, nothing tuned on it)">
+    <Card title="Model comparison on the holdout (cut-offs chosen on validation data only)">
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
@@ -98,18 +100,18 @@ function ModelSummary({ m }: { m: ModelMetrics }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map(([name, d, isExt]) => (
+            {rows.map(([name, d, who], i) => (
               <tr key={name} className="border-t border-slate-100">
                 <td className="py-1 pr-4">{name}</td>
-                <Cell v={d.pr_auc} win={c.winner.pr_auc === (isExt ? 'extended' : 'base')} d={3} />
-                <Cell v={d.recall_at_top5pct} win={c.winner.recall_at_top5pct === (isExt ? 'extended' : 'base')} pct />
-                <Cell v={d.roc_auc} d={3} />
+                <Cell v={d.pr_auc} win={i < 2 && c.winner.pr_auc === who} d={3} />
+                <Cell v={d.recall_at_top5pct} win={i < 2 && c.winner.recall_at_top5pct === who} pct />
+                <Cell v={d.roc_auc} d={3} win={i < 2 && c.winner.roc_auc === who} />
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <p className="mt-2 text-xs text-slate-500">{c.caveat} The base model stays the main scorer until you decide to switch.</p>
+      <p className="mt-2 text-xs text-slate-500">{c.caveat} Risk bands use the hybrid score.</p>
     </Card>
   )
 }

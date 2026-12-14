@@ -43,7 +43,7 @@ def score_all(db_path=None, out_csv=None, verbose=True) -> pd.DataFrame:
     con.execute("CREATE TABLE scores.claim_scores AS SELECT * FROM res")
     wb = []
     for name, col, t in (
-        ("xgboost_calibrated", "ml_prob", thr["xgboost"]),
+        ("xgboost_extended_calibrated", "ml_prob", thr["xgboost"]),
         ("hybrid", "hybrid_score", thr["hybrid"]),
     ):
         w = pd.DataFrame(

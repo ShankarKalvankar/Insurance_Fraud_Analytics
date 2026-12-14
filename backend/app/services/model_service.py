@@ -13,21 +13,25 @@ COMPARE_KEYS = ("roc_auc", "pr_auc", "precision", "recall", "recall_at_top5pct",
 
 
 def compare_main_vs_extended(m: dict) -> dict:
-    """Main scorer (base XGBoost) vs the second model (extended features) on the same holdout.
+    """Main scorer (XGBoost, extended features) vs the baseline (XGBoost, base features) on the same holdout.
 
-    The holdout is only used to report; neither model was tuned on it. The decision to switch stays with the user.
+    Thresholds and cut-offs were chosen on validation data; the holdout is only used to report.
     """
-    base, ext = m["holdout_live_health"]["xgboost"], m["extended_model"]["holdout_live_health"]
+    h = m["holdout_live_health"]
+    base, main = h["xgboost"], h["xgboost_extended"]
     pick = lambda d: {k: d[k] for k in COMPARE_KEYS}
-    wins = {k: ("extended" if ext[k] > base[k] else "base") for k in ("pr_auc", "recall_at_top5pct")}
+    wins = {
+        k: ("main" if main[k] > base[k] else "baseline") for k in ("pr_auc", "recall_at_top5pct", "roc_auc")
+    }
     return {
         "dataset": "holdout: 9,347 health claims in silver.claims (labels: answer key, evaluation only)",
-        "main_base_xgboost": pick(base),
-        "second_extended_xgboost": pick(ext),
-        "hybrid_reference": pick(m["holdout_live_health"]["hybrid"]),
+        "main_extended_xgboost": pick(main),
+        "baseline_base_xgboost": pick(base),
+        "main_hybrid": pick(h["hybrid_extended"]),
+        "baseline_hybrid": pick(h["hybrid"]),
         "winner": wins,
         "caveat": "Single holdout with 192 frauds: differences of a few points are within noise. "
-        "The extended model also trains on a different (30k) history table.",
+        "The main model trains on a different (30k) history table than the baseline.",
     }
 
 

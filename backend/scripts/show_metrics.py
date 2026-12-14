@@ -11,19 +11,21 @@ NAMES = {
     "rules": "Rules (recomputed)",
     "logreg": "Logistic regression",
     "random_forest": "Random forest",
-    "xgboost": "XGBoost (calibrated)",
-    "hybrid": "Hybrid (0.7 ML + 0.3 rules)",
+    "xgboost": "XGBoost base features (baseline)",
+    "hybrid": "Hybrid, base XGBoost (baseline)",
+    "xgboost_extended": "XGBoost extended features (MAIN)",
+    "hybrid_extended": "Hybrid, extended XGBoost (MAIN)",
     "isolation_forest": "Isolation Forest (unsupervised)",
 }
 
 
-def table(title, sec, extra=None):
+def table(title, sec):
     print(f"\n**{title}**\n")
     print(
         "| Model | ROC-AUC | PR-AUC | Threshold | Flagged | Precision | Recall | Recall@top5% | TP | FP | FN |"
     )
     print("|---|---|---|---|---|---|---|---|---|---|---|")
-    rows = [(NAMES[k], sec[k]) for k in NAMES] + (extra or [])
+    rows = [(NAMES[k], sec[k]) for k in NAMES]
     for n, d in rows:
         c = d["confusion"]
         print(
@@ -41,16 +43,12 @@ def main():
     )
     print(f"settings: {m['settings']}")
     e = m["extended_model"]
+    print(f"thresholds (main, from validation): {m['thresholds']}")
     table(
-        "Time-split validation (history, claim_month >= 2025-01-01)",
+        "Time-split validation (claim_month >= 2025-01-01; thresholds chosen here, so threshold columns are optimistic)",
         m["validation_time_split"],
-        [("XGBoost + extended features (30k extended set, own split)", e["validation_time_split"])],
     )
-    table(
-        "Holdout: 9,347 live health claims scored against the answer key",
-        m["holdout_live_health"],
-        [("XGBoost + extended features", e["holdout_live_health"])],
-    )
+    table("Holdout: 9,347 live health claims scored against the answer key", m["holdout_live_health"])
     print(
         "\n**5-fold stratified CV on the train period (mean +/- std)**\n\n| Model | ROC-AUC | PR-AUC |\n|---|---|---|"
     )
@@ -59,21 +57,21 @@ def main():
             f"| {NAMES.get(k, k)} | {v['roc_auc_mean']:.3f} +/- {v['roc_auc_std']:.3f} | {v['pr_auc_mean']:.3f} +/- {v['pr_auc_std']:.3f} |"
         )
     print(
-        "\n**Hybrid weight (ML share) effect, ranking quality only** (threshold fixed, so flagged counts are not comparable)\n"
+        "\n**Hybrid weight (ML share) effect, MAIN model, ranking quality only** (threshold fixed, so flagged counts are not comparable)\n"
     )
     print(
         "| ML weight | val ROC | val PR | val R@5% | holdout ROC | holdout PR | holdout R@5% |\n|---|---|---|---|---|---|---|"
     )
-    for w, v in m["hybrid_weight_effect_validation"].items():
-        h = m["hybrid_weight_effect_holdout"][w]
+    for w, v in e["hybrid_weight_effect_validation"].items():
+        h = e["hybrid_weight_effect_holdout"][w]
         print(
             f"| {w} | {v['roc_auc']:.3f} | {v['pr_auc']:.3f} | {v['recall_at_top5pct']:.3f} | {h['roc_auc']:.3f} | {h['pr_auc']:.3f} | {h['recall_at_top5pct']:.3f} |"
         )
     print(
-        "\n**Top XGBoost features (gain)**: "
+        "\n**Top features of the main model (gain)**: "
         + ", ".join(f"{f['feature']} ({f['gain']:.0f})" for f in m["feature_importance"][:8])
     )
-    print(f"\nExtended-model high-risk doctors learned from the train period: {', '.join(e['ring_doctors'])}")
+    print(f"\nHigh-risk doctors learned from the train period: {', '.join(e['ring_doctors'])}")
 
 
 if __name__ == "__main__":

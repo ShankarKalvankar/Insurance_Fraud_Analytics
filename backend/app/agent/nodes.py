@@ -184,7 +184,10 @@ class Nodes:
                 if (out["hospital"] or {}).get("fraud_watchlist")
                 else "hospital not on watchlist"
             ),
-            f"{(out['policy_history'] or {}).get('n_claims', '?')} claim(s) on policy",
+            "{} claim(s) on policy incl. this one ({} live)".format(
+                (out["policy_history"] or {}).get("n_claims", "?"),
+                (out["policy_history"] or {}).get("n_live", "?"),
+            ),
             f"{len(sim.get('same_policy', []))} similar on policy, {len(sim.get('same_doctor', []))} same doctor",
             (
                 "claimant matches policyholder"

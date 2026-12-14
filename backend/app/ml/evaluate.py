@@ -22,6 +22,20 @@ def choose_threshold(y, score, amount, cost_inv: float, loss_frac: float) -> flo
     return best_t
 
 
+def f_beta_threshold(y, score, beta: float = 2.0) -> float:
+    """Threshold that maximises F-beta (beta=2 weights recall twice as much as precision)."""
+    y, score = np.asarray(y, bool), np.asarray(score, float)
+    best_t, best_f = float(score.max()), -1.0
+    for t in np.unique(np.quantile(score, np.linspace(0.5, 1.0, 400))):
+        flagged = score >= t
+        tp = (flagged & y).sum()
+        p, r = tp / max(1, flagged.sum()), tp / max(1, y.sum())
+        f = (1 + beta**2) * p * r / max(1e-12, beta**2 * p + r)
+        if f > best_f:
+            best_t, best_f = float(t), float(f)
+    return best_t
+
+
 def _thin(x, y, n=150):
     if len(x) <= n:
         return [[float(a), float(b)] for a, b in zip(x, y)]

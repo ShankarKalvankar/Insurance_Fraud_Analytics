@@ -21,7 +21,7 @@ def defaults() -> dict:
     return {
         "hybrid_ml_weight": s.hybrid_ml_weight,
         "risk_high_hybrid": float(model_thresholds().get("hybrid", 74.0)),
-        "risk_medium_hybrid": s.risk_medium_hybrid,
+        "risk_medium_hybrid": float(model_thresholds().get("medium_hybrid", s.risk_medium_hybrid)),
     }
 
 

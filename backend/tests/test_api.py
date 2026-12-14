@@ -43,6 +43,23 @@ def client(tmp_path_factory):
     dbmod._engine.cache_clear()
 
 
+def expected_counts():
+    """High/Medium counts computed straight from the stored scores (independent of the API's query-time banding)."""
+    import json as _json
+
+    thr = _json.loads((get_settings().artifacts_dir / "metrics.json").read_text())["thresholds"]
+    con = duckdb.connect(str(get_settings().duckdb_path), read_only=True)
+    try:
+        q = "select count(*) from scores.claim_scores where origin='silver' and hybrid_score "
+        high = con.execute(q + ">= ?", [thr["hybrid"]]).fetchone()[0]
+        med = con.execute(q + ">= ? and hybrid_score < ?", [thr["medium_hybrid"], thr["hybrid"]]).fetchone()[
+            0
+        ]
+    finally:
+        con.close()
+    return high, med
+
+
 def test_health_open_and_auth_required():
     from app.main import create_app
 
@@ -89,7 +106,7 @@ def test_claims_filters(client):
     assert client.get("/api/claims", params={"lob": "Motor"}).json()["total"] == 1500
     assert client.get("/api/claims", params={"lob": "Fire,Motor"}).json()["total"] == 2200
     high = client.get("/api/claims", params={"risk_band": "High", "page_size": 200}).json()
-    assert high["total"] == 543 and all(
+    assert high["total"] == expected_counts()[0] and all(
         i["risk_band"] == "High" and i["lob"] == "Health" for i in high["items"]
     )
     h5 = client.get("/api/claims", params={"hospital_id": "H05", "status": "Settled"}).json()
@@ -202,8 +219,8 @@ def test_file_path_traversal_is_blocked(client, tmp_path):
 def test_overview(client):
     o = client.get("/api/overview").json()
     k = o["kpis"]
-    assert k["total_claims"] == 11547 and k["health_claims"] == 9347 and k["flagged"] == 543
-    assert abs(k["fraud_review_rate"] - 543 / 9347) < 1e-9 and k["open_alerts"] == 84
+    assert k["total_claims"] == 11547 and k["health_claims"] == 9347 and k["flagged"] == expected_counts()[0]
+    assert abs(k["fraud_review_rate"] - expected_counts()[0] / 9347) < 1e-9 and k["open_alerts"] == 84
     assert (
         o["by_hospital"][0]["hospital_id"] == "H05"
         and len(o["by_procedure"]) == 8
@@ -262,14 +279,15 @@ def test_settings_change_is_audited_and_validated(client):
     r = client.put("/api/settings", json={"risk_high_hybrid": 90})
     assert r.status_code == 200
     assert (
-        client.get("/api/claims", params={"risk_band": "High"}).json()["total"] < 543
+        client.get("/api/claims", params={"risk_band": "High"}).json()["total"] < expected_counts()[0]
     )  # stricter cut-off, fewer High
     log = client.get("/api/audit", params={"type": "setting"}).json()["items"][0]
     assert log["before"] == {"risk_high_hybrid": before["risk_high_hybrid"]} and log["after"] == {
         "risk_high_hybrid": 90.0
     }
     client.put("/api/settings", json={"risk_high_hybrid": before["risk_high_hybrid"]})
-    assert client.get("/api/claims", params={"risk_band": "High"}).json()["total"] == 543
+    assert client.get("/api/claims", params={"risk_band": "High"}).json()["total"] == expected_counts()[0]
+    assert client.get("/api/claims", params={"risk_band": "Medium"}).json()["total"] == expected_counts()[1]
 
 
 def test_audit_filters(client):

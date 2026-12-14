@@ -109,3 +109,38 @@ def test_ring_doctors_fit_on_train_only_and_extended_features(con, ref):
     X = F.build_features(h.head(500), ref, extended=True, ring_doctors=ring)
     assert list(X.columns) == F.BASE_FEATURES + F.EXT_FEATURES
     assert not np.isinf(X.to_numpy()).any()
+
+
+# ---------------------------------------------------------------- main (extended) model: live claims
+def test_extended_features_for_live_claims_same_as_history(con):
+    """The 24 live claims get the same extended feature columns as history, with no gaps."""
+    ref = F.Reference(con)
+    ring = F.fit_ring_doctors(F.history_frame(con, extended=True).query("event_date < '2025-01-01'"))
+    hist = F.build_features(
+        F.history_frame(con, extended=True).head(200), ref, extended=True, ring_doctors=ring
+    )
+    live = F.build_features(F.live_frame(con, "live"), ref, extended=True, ring_doctors=ring)
+    assert list(live.columns) == list(hist.columns) == F.BASE_FEATURES + F.EXT_FEATURES
+    assert len(live) == 24 and not live.isna().any().any()
+    assert F.live_frame(con, "live").doctor_id.notna().all()  # every live doctor maps to a history-style id
+
+
+def test_duplicate_flag_for_live_sees_warehouse_claims():
+    """History computes duplicate_within_14d over the whole table; a live claim must see earlier warehouse claims too."""
+    d = pd.DataFrame(
+        {
+            "policy_key": ["P1", "P1"],
+            "procedure_code": ["X", "X"],
+            "admission_date": pd.to_datetime(["2026-05-01", "2026-05-10"]),
+        }
+    )
+    assert list(F.duplicate_within_14d(d)) == [0, 1]
+    assert list(F.duplicate_within_14d(d.iloc[[1]].reset_index(drop=True))) == [0]  # alone it would miss it
+
+
+def test_live_frame_computes_duplicates_over_warehouse_and_live(con):
+    lf, sf = F.live_frame(con, "live"), F.live_frame(con, "silver")
+    assert "dup14" in lf and "dup14" in sf and set(lf.dup14) <= {0, 1}
+    ref = F.Reference(con)
+    X = F.build_features(sf.head(100), ref, extended=True, ring_doctors=[])
+    assert (X.duplicate_within_14d.to_numpy() == sf.head(100).dup14.to_numpy()).all()

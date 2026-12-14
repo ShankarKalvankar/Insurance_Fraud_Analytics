@@ -3,9 +3,12 @@
 Protocol (all on silver.health_claims_history unless noted):
   * time split: train = claim_month < 2025-01-01, validate = the rest
   * 5-fold stratified CV on the TRAIN period only (the validation period stays untouched)
-  * the CV out-of-fold scores are used to fit the calibrator, pick thresholds, and define the ML percentile scale
+  * the CV out-of-fold scores (train period) fit the calibrator and define the ML percentile scale
   * XGBoost n_estimators is chosen once by early stopping on the last 6 train months
-  * holdout: the 9,347 health claims in silver.claims (all after the history period), labels from the answer key
+  * thresholds and band cut-offs are chosen on the VALIDATION period scores only (never on the holdout)
+  * holdout: the 9,347 health claims in silver.claims (all after the history period), labels from the answer key,
+    used only to report
+  * MAIN model = XGBoost on the extended features (30k extended history); the base model and the others are baselines
 """
 
 import hashlib
@@ -159,7 +162,7 @@ def hybrid_score(ml_pct, rule, w):
     return w * np.asarray(ml_pct) + (1 - w) * np.asarray(rule, float)
 
 
-def run_training(con=None, seed=None, quiet=False) -> dict:
+def run_training(con=None, seed=None, quiet=False, save=True) -> dict:
     s = get_settings()
     seed = s.random_seed if seed is None else seed
     log = (lambda *a: None) if quiet else print
@@ -169,8 +172,9 @@ def run_training(con=None, seed=None, quiet=False) -> dict:
     ref = F.Reference(con)
     rules = R.load_rules(con)
     cost_kw = {"cost_inv": s.cost_investigation, "loss_frac": s.fraud_loss_fraction}
+    w = s.hybrid_ml_weight
 
-    # ------------------------------------------------------------ data
+    # ------------------------------------------------------------ base history (baselines)
     hist = F.history_frame(con)
     X = F.build_features(hist, ref)
     y = hist["label"].to_numpy(bool)
@@ -183,10 +187,10 @@ def run_training(con=None, seed=None, quiet=False) -> dict:
     )
 
     n_est = pick_n_estimators(X, y, hist.event_date, seed)
-    log(f"xgboost n_estimators (early stopping on 2024-07..2024-12): {n_est}")
+    log(f"base xgboost n_estimators (early stopping on 2024-07..2024-12): {n_est}")
     lr_factory = make_lr()
 
-    # ------------------------------------------------------------ 5-fold CV on the train period (OOF scores)
+    # 5-fold CV on the train period (OOF scores)
     skf = StratifiedKFold(5, shuffle=True, random_state=seed)
     oof = {k: np.zeros(len(Xtr)) for k in ["logreg", "random_forest", "xgboost_raw", "isolation_forest"]}
     folds = []
@@ -200,34 +204,12 @@ def run_training(con=None, seed=None, quiet=False) -> dict:
         for k, v in {**sc, "rules": rule[tr][b]}.items():
             rec[f"{k}_roc"], rec[f"{k}_pr"] = roc_auc_score(ytr_r[b], v), average_precision_score(ytr_r[b], v)
         folds.append(rec)
-        log(f"  CV fold {i + 1}/5 done")
-    cv = {}
-    for k in ["rules", "logreg", "random_forest", "xgboost_raw", "isolation_forest"]:
-        r_, p_ = [f[f"{k}_roc"] for f in folds], [f[f"{k}_pr"] for f in folds]
-        cv["xgboost" if k == "xgboost_raw" else k] = {
-            "roc_auc_mean": float(np.mean(r_)),
-            "roc_auc_std": float(np.std(r_)),
-            "pr_auc_mean": float(np.mean(p_)),
-            "pr_auc_std": float(np.std(p_)),
-        }
+        log(f"  base CV fold {i + 1}/5 done")
+    cv = _cv_summary(folds, ["rules", "logreg", "random_forest", "xgboost_raw", "isolation_forest"])
 
-    # ------------------------------------------------------------ calibration, ML percentile scale, thresholds (from OOF)
+    # calibration + ML percentile scale from OOF; final fit on the train period
     cal = Calibrator(s.calibration_method).fit(oof["xgboost_raw"], ytr)
-    oof_cal = cal.predict(oof["xgboost_raw"])
-    ref_sorted = np.sort(oof_cal)
-    oof_pct = ml_percentile(oof_cal, ref_sorted)
-    w = s.hybrid_ml_weight
-    thr = {
-        "rules": E.choose_threshold(ytr, rule[tr], amt[tr], **cost_kw),
-        "logreg": E.choose_threshold(ytr, oof["logreg"], amt[tr], **cost_kw),
-        "random_forest": E.choose_threshold(ytr, oof["random_forest"], amt[tr], **cost_kw),
-        "xgboost": E.choose_threshold(ytr, oof_cal, amt[tr], **cost_kw),
-        "hybrid": E.choose_threshold(ytr, hybrid_score(oof_pct, rule[tr], w), amt[tr], **cost_kw),
-        "isolation_forest": E.choose_threshold(ytr, oof["isolation_forest"], amt[tr], **cost_kw),
-    }
-    log("thresholds (cost-based, from train OOF):", {k: round(v, 4) for k, v in thr.items()})
-
-    # ------------------------------------------------------------ final fit on the whole train period -> time-split validation
+    ref_sorted = np.sort(cal.predict(oof["xgboost_raw"]))
     final = fit_all(Xtr, ytr, n_est, seed, lr_factory)
     sv = raw_scores(final, Xva)
     xgb_cal_va = cal.predict(sv["xgboost_raw"])
@@ -240,13 +222,15 @@ def run_training(con=None, seed=None, quiet=False) -> dict:
         "hybrid": hybrid_score(pct_va, rule[va], w),
         "isolation_forest": sv["isolation_forest"],
     }
+    # thresholds: cost-based, chosen on the VALIDATION scores only
+    thr = {k: E.choose_threshold(yva, v, amt[va], **cost_kw) for k, v in scores_va.items()}
     val = {k: E.metrics(yva, v, thr[k], amt[va], curves=True, **cost_kw) for k, v in scores_va.items()}
     weight_effect_val = {
         str(wt): _short(E.metrics(yva, hybrid_score(pct_va, rule[va], wt), thr["hybrid"], amt[va], **cost_kw))
         for wt in HYBRID_WEIGHTS
     }
 
-    # ------------------------------------------------------------ holdout: live health claims, labels from the answer key
+    # holdout (answer-key labels, report only)
     live = F.live_frame(con, "silver")
     labels = E.holdout_labels(con)
     yl = labels.reindex(live.claim_id).to_numpy(bool)
@@ -269,28 +253,47 @@ def run_training(con=None, seed=None, quiet=False) -> dict:
         str(wt): _short(E.metrics(yl, hybrid_score(pct_l, rule_l, wt), thr["hybrid"], amt_l, **cost_kw))
         for wt in HYBRID_WEIGHTS
     }
+    medium_base = min(E.f_beta_threshold(yva, scores_va["hybrid"], 2.0), thr["hybrid"] - 1.0)
 
-    # ------------------------------------------------------------ optional: XGBoost with extended features (30k extended set)
-    ext, ext_art = _extended(
-        con, ref, live, yl, amt_l, seed, n_est, cal_method=s.calibration_method, cost_kw=cost_kw
-    )
+    # ------------------------------------------------------------ MAIN model: XGBoost on the extended features
+    ext = _extended(con, ref, rules, live, yl, amt_l, rule_l, seed, s, cost_kw)
+    for sec, key in ((val, "validation"), (hold, "holdout")):
+        sec["xgboost_extended"] = ext[key]["xgboost_extended"]
+        sec["hybrid_extended"] = ext[key]["hybrid_extended"]
+    cv["xgboost_extended"] = ext["cv"]
+    thr_main = {
+        "xgboost": ext["thr"]["xgboost"],
+        "hybrid": ext["thr"]["hybrid"],
+        "medium_hybrid": ext["medium_hybrid"],
+        "rules": thr["rules"],
+    }
+    log("main (extended) thresholds from validation:", {k: round(float(v), 3) for k, v in thr_main.items()})
+    log("base thresholds from validation:", {k: round(float(v), 3) for k, v in thr.items()})
 
-    # ------------------------------------------------------------ feature importance + artifacts
-    gain = final["xgboost"].get_booster().get_score(importance_type="gain")
+    # ------------------------------------------------------------ importance + artifacts
+    gain = ext["model"].get_booster().get_score(importance_type="gain")
     importance = sorted(({"feature": k, "gain": float(v)} for k, v in gain.items()), key=lambda d: -d["gain"])
+    base_gain = final["xgboost"].get_booster().get_score(importance_type="gain")
+    importance_base = sorted(
+        ({"feature": k, "gain": float(v)} for k, v in base_gain.items()), key=lambda d: -d["gain"]
+    )
     sig = json.dumps(
         {
-            "features": F.BASE_FEATURES,
-            "n_est": n_est,
+            "features": ext["features"],
+            "n_est": ext["n_est"],
             "seed": seed,
-            "n_train": int(tr.sum()),
+            "n_train": ext["n_train"],
             "cal": s.calibration_method,
         },
         sort_keys=True,
     )
-    version = f"xgb-{datetime.now(UTC):%Y%m%d}-{hashlib.sha1(sig.encode()).hexdigest()[:8]}"
+    version = f"xgbx-{datetime.now(UTC):%Y%m%d}-{hashlib.sha1(sig.encode()).hexdigest()[:8]}"
+    base_version = f"xgb-base-{datetime.now(UTC):%Y%m%d}"
     out = {
         "model_version": version,
+        "main_model": "xgboost_extended",
+        "baseline_model": "xgboost",
+        "base_model_version": base_version,
         "seed": seed,
         "trained_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "settings": {
@@ -298,7 +301,8 @@ def run_training(con=None, seed=None, quiet=False) -> dict:
             "cost_investigation": s.cost_investigation,
             "fraud_loss_fraction": s.fraud_loss_fraction,
             "calibration": s.calibration_method,
-            "xgb_n_estimators": n_est,
+            "xgb_n_estimators_base": n_est,
+            "xgb_n_estimators_extended": ext["n_est"],
         },
         "split": {
             "train_rows": int(tr.sum()),
@@ -306,50 +310,91 @@ def run_training(con=None, seed=None, quiet=False) -> dict:
             "val_rows": int(va.sum()),
             "val_fraud": int(yva.sum()),
             "split_date": str(SPLIT_DATE.date()),
+            "extended_train_rows": ext["n_train"],
+            "extended_val_rows": ext["n_val"],
         },
-        "thresholds": thr,
+        "threshold_policy": "all thresholds and band cut-offs are chosen on the validation period scores only; "
+        "metrics at those thresholds on validation are therefore optimistic, the holdout is the honest read",
+        "thresholds": thr_main,
+        "thresholds_base": {**thr, "medium_hybrid": medium_base},
         "cv_train_period": cv,
         "validation_time_split": val,
         "hybrid_weight_effect_validation": weight_effect_val,
         "holdout_live_health": hold,
         "hybrid_weight_effect_holdout": weight_effect_hold,
-        "extended_model": ext,
-        "feature_importance": importance,
-        "features": F.BASE_FEATURES,
-    }
-    ad = s.artifacts_dir
-    ad.mkdir(parents=True, exist_ok=True)
-    final["xgboost"].get_booster().save_model(str(ad / "xgb_model.json"))
-    joblib.dump(
-        {
-            "calibrator": cal,
-            "ml_reference_sorted": ref_sorted,
-            "thresholds": thr,
-            "version": version,
-            "features": F.BASE_FEATURES,
-            "hybrid_ml_weight": w,
-            "logreg": final["logreg"],
-            "random_forest": final["random_forest"],
-            "isolation_forest": final["isolation_forest"],
+        "extended_model": {
+            "note": "trained on health_claims_history_extended (30k rows); ring doctors learned from the train period only; "
+            "severity_ratio removed (label leak)",
+            "ring_doctors": ext["ring"],
+            "hybrid_weight_effect_validation": ext["weight_val"],
+            "hybrid_weight_effect_holdout": ext["weight_hold"],
         },
-        ad / "bundle.joblib",
-    )
-    ext_art["model"].get_booster().save_model(str(ad / "xgb_extended.json"))
-    joblib.dump({k: v for k, v in ext_art.items() if k != "model"}, ad / "bundle_extended.joblib")
-    (ad / "metrics.json").write_text(json.dumps(out, indent=1))
-    log(f"saved artifacts to {ad} (version {version})")
+        "feature_importance": importance,
+        "feature_importance_base": importance_base,
+        "features": ext["features"],
+        "features_base": F.BASE_FEATURES,
+    }
+    if save:
+        ad = s.artifacts_dir
+        ad.mkdir(parents=True, exist_ok=True)
+        for old in ("xgb_extended.json", "bundle_extended.joblib"):
+            (ad / old).unlink(missing_ok=True)
+        ext["model"].get_booster().save_model(str(ad / "xgb_model.json"))  # MAIN
+        joblib.dump(
+            {
+                "calibrator": ext["cal"],
+                "ml_reference_sorted": ext["ref_sorted"],
+                "thresholds": thr_main,
+                "version": version,
+                "features": ext["features"],
+                "ring_doctors": ext["ring"],
+                "hybrid_ml_weight": w,
+            },
+            ad / "bundle.joblib",
+        )
+        final["xgboost"].get_booster().save_model(str(ad / "xgb_base.json"))  # baselines
+        joblib.dump(
+            {
+                "calibrator": cal,
+                "ml_reference_sorted": ref_sorted,
+                "thresholds": {**thr, "medium_hybrid": medium_base},
+                "version": base_version,
+                "features": F.BASE_FEATURES,
+                "hybrid_ml_weight": w,
+                "logreg": final["logreg"],
+                "random_forest": final["random_forest"],
+                "isolation_forest": final["isolation_forest"],
+            },
+            ad / "bundle_base.joblib",
+        )
+        (ad / "metrics.json").write_text(json.dumps(out, indent=1))
+        log(f"saved artifacts to {ad} (main {version}, baseline {base_version})")
     return out
+
+
+def _cv_summary(folds, names) -> dict:
+    cv = {}
+    for k in names:
+        r_, p_ = [f[f"{k}_roc"] for f in folds], [f[f"{k}_pr"] for f in folds]
+        cv["xgboost" if k == "xgboost_raw" else k] = {
+            "roc_auc_mean": float(np.mean(r_)),
+            "roc_auc_std": float(np.std(r_)),
+            "pr_auc_mean": float(np.mean(p_)),
+            "pr_auc_std": float(np.std(p_)),
+        }
+    return cv
 
 
 def _short(m: dict) -> dict:
     return {k: m[k] for k in ("roc_auc", "pr_auc", "precision", "recall", "recall_at_top5pct", "flagged")}
 
 
-def _extended(con, ref, live, yl, amt_l, seed, n_est, cal_method, cost_kw):
-    """Second model: XGBoost on the 30k extended set (adds ring doctor and duplicate within 14d; severity_ratio was dropped for a label leak).
+def _extended(con, ref, rules, live, yl, amt_l, rule_l, seed, s, cost_kw) -> dict:
+    """The main model: XGBoost on the 30k extended set (base features + ring doctor + duplicate within 14d).
 
-    Same protocol and hyper-parameters as the base model; nothing is tuned on the holdout.
-    Returns (metrics dict, artifacts to save).
+    Same protocol as the base model: ring doctors from the train period only, n_estimators by early stopping on the
+    last train months, calibration and percentile scale from train-period OOF, thresholds from the validation period.
+    Nothing is tuned on the holdout.
     """
     h = F.history_frame(con, extended=True)
     tr, va = (h.event_date < SPLIT_DATE).to_numpy(), (h.event_date >= SPLIT_DATE).to_numpy()
@@ -357,32 +402,73 @@ def _extended(con, ref, live, yl, amt_l, seed, n_est, cal_method, cost_kw):
     X = F.build_features(h, ref, extended=True, ring_doctors=ring)
     y = h["label"].to_numpy(bool)
     amt = h.claim_amount.to_numpy()
+    rule = R.rule_score(F.rule_inputs(h, ref), rules).to_numpy()
+    w = s.hybrid_ml_weight
+    n_est = pick_n_estimators(X, y, h.event_date, seed)
     Xtr, ytr = X[tr].reset_index(drop=True), y[tr]
+
     skf = StratifiedKFold(5, shuffle=True, random_state=seed)
-    oof = np.zeros(len(Xtr))
+    oof, folds = np.zeros(len(Xtr)), []
     for a, b in skf.split(Xtr, ytr):
         oof[b] = make_xgb(ytr[a], seed, n_est).fit(Xtr.iloc[a], ytr[a]).predict_proba(Xtr.iloc[b])[:, 1]
-    cal = Calibrator(cal_method).fit(oof, ytr)
-    thr = E.choose_threshold(ytr, cal.predict(oof), amt[tr], **cost_kw)
-    m = make_xgb(ytr, seed, n_est).fit(Xtr, ytr)
-    p_va = cal.predict(m.predict_proba(X[va])[:, 1])
+        folds.append(
+            {"x_roc": roc_auc_score(ytr[b], oof[b]), "x_pr": average_precision_score(ytr[b], oof[b])}
+        )
+    cv = {
+        "roc_auc_mean": float(np.mean([f["x_roc"] for f in folds])),
+        "roc_auc_std": float(np.std([f["x_roc"] for f in folds])),
+        "pr_auc_mean": float(np.mean([f["x_pr"] for f in folds])),
+        "pr_auc_std": float(np.std([f["x_pr"] for f in folds])),
+    }
+    cal = Calibrator(s.calibration_method).fit(oof, ytr)
+    ref_sorted = np.sort(cal.predict(oof))
+    model = make_xgb(ytr, seed, n_est).fit(Xtr, ytr)
+
+    p_va = cal.predict(model.predict_proba(X[va])[:, 1])
+    pct_va = ml_percentile(p_va, ref_sorted)
+    hyb_va = hybrid_score(pct_va, rule[va], w)
     Xl = F.build_features(live, ref, extended=True, ring_doctors=ring)
-    p_l = cal.predict(m.predict_proba(Xl)[:, 1])
-    metrics = {
-        "note": "trained on health_claims_history_extended (30k rows); ring doctors learned from the train period only",
-        "ring_doctors": ring,
-        "threshold": thr,
-        "validation_time_split": E.metrics(y[va], p_va, thr, amt[va], **cost_kw),
-        "holdout_live_health": E.metrics(yl, p_l, thr, amt_l, **cost_kw),
+    p_l = cal.predict(model.predict_proba(Xl)[:, 1])
+    pct_l = ml_percentile(p_l, ref_sorted)
+    hyb_l = hybrid_score(pct_l, rule_l, w)
+
+    thr = {
+        "xgboost": E.choose_threshold(y[va], p_va, amt[va], **cost_kw),
+        "hybrid": E.choose_threshold(y[va], hyb_va, amt[va], **cost_kw),
     }
-    art = {
-        "model": m,
-        "calibrator": cal,
-        "threshold": thr,
-        "ring_doctors": ring,
+    medium = min(E.f_beta_threshold(y[va], hyb_va, 2.0), thr["hybrid"] - 1.0)
+    m = lambda yy, sc, key, a: E.metrics(yy, sc, thr[key], a, curves=True, **cost_kw)
+    return {
+        "model": model,
+        "cal": cal,
+        "ref_sorted": ref_sorted,
+        "ring": ring,
         "features": list(X.columns),
+        "n_est": n_est,
+        "n_train": int(tr.sum()),
+        "n_val": int(va.sum()),
+        "cv": cv,
+        "thr": thr,
+        "medium_hybrid": medium,
+        "validation": {
+            "xgboost_extended": m(y[va], p_va, "xgboost", amt[va]),
+            "hybrid_extended": m(y[va], hyb_va, "hybrid", amt[va]),
+        },
+        "holdout": {
+            "xgboost_extended": m(yl, p_l, "xgboost", amt_l),
+            "hybrid_extended": m(yl, hyb_l, "hybrid", amt_l),
+        },
+        "weight_val": {
+            str(wt): _short(
+                E.metrics(y[va], hybrid_score(pct_va, rule[va], wt), thr["hybrid"], amt[va], **cost_kw)
+            )
+            for wt in HYBRID_WEIGHTS
+        },
+        "weight_hold": {
+            str(wt): _short(E.metrics(yl, hybrid_score(pct_l, rule_l, wt), thr["hybrid"], amt_l, **cost_kw))
+            for wt in HYBRID_WEIGHTS
+        },
     }
-    return metrics, art
 
 
 if __name__ == "__main__":

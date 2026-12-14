@@ -110,12 +110,15 @@ export interface DocsResponse {
 export interface ModelMetrics {
   model_version: string
   trained_at: string
+  main_model: string
+  thresholds: { hybrid: number; medium_hybrid: number }
   comparison: {
     dataset: string
-    main_base_xgboost: Record<string, number>
-    second_extended_xgboost: Record<string, number>
-    hybrid_reference: Record<string, number>
-    winner: Record<string, 'base' | 'extended'>
+    main_extended_xgboost: Record<string, number>
+    baseline_base_xgboost: Record<string, number>
+    main_hybrid: Record<string, number>
+    baseline_hybrid: Record<string, number>
+    winner: Record<string, 'main' | 'baseline'>
     caveat: string
   }
 }

@@ -517,3 +517,19 @@ def test_catalogue_contains_what_the_verdict_may_cite(client):
     assert (
         "score:hybrid" in cat and "hospital:watchlist" in cat and any(k.endswith(":bill_total") for k in cat)
     )
+
+
+def test_policy_history_counts_live_and_warehouse_claims(client):
+    con = dbmod.duck(read_only=True)
+    try:
+        t = make_tools(con)
+        # a live arrival on a policy that also has an earlier warehouse claim
+        h = t["get_policy_history"].invoke({"policy_number": "DEMO-HS-006980"})
+        assert h["n_warehouse"] >= 1 and h["n_live"] >= 1 and h["n_claims"] == h["n_warehouse"] + h["n_live"]
+        assert {c["source"] for c in h["claims_on_policy"]} == {"warehouse", "live"}
+        # the live claim itself is counted
+        own = t["get_policy_history"].invoke({"policy_number": "DEMO-HS-006981"})
+        assert own["n_live"] == 1 and own["claims_on_policy"][0]["claim_id"] == EXAMPLE
+        assert own["claims_on_policy"][0]["claim_amount"] == 850200
+    finally:
+        con.close()

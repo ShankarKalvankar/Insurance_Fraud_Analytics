@@ -127,11 +127,13 @@ def live_frame(con, origin: str = "silver") -> pd.DataFrame:
     """Health claims derived from silver.claims (origin='silver') or the 24 raw live arrivals ('live')."""
     con.execute("SET TimeZone='UTC'")
     df = con.execute(_LIVE_SQL).df()
-    df = df[df.origin == origin].drop(columns="origin").reset_index(drop=True)
     df["event_date"] = pd.to_datetime(df["event_date"])
     df["admission_date"] = pd.to_datetime(df["admission_date"])
     df["doctor_id"] = df["treating_doctor"].map(doctor_id_from_name)
-    return df
+    # Computed over silver AND live claims together, so a live arrival sees earlier warehouse claims on its policy
+    # (history computes it over the whole table the same way).
+    df["dup14"] = duplicate_within_14d(df)
+    return df[df.origin == origin].drop(columns="origin").reset_index(drop=True)
 
 
 def doctor_id_from_name(name) -> str | None:
@@ -204,7 +206,7 @@ def build_features(
     cols = list(BASE_FEATURES)
     if extended:
         f["is_ring_doctor"] = d.doctor_id.isin(ring_doctors or []).astype(int)
-        f["duplicate_within_14d"] = duplicate_within_14d(d)
+        f["duplicate_within_14d"] = d["dup14"] if "dup14" in d else duplicate_within_14d(d)
         cols += EXT_FEATURES
     return f[cols].astype(float)
 

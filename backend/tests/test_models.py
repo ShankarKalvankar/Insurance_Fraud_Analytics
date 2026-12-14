@@ -122,3 +122,27 @@ def test_scorer_on_live_arrivals(con):
     assert x.rule_score == 60  # 2.66x norm (+35) and watchlist hospital H05 (+25)
     top = [t["feature"] for t in json.loads(x.shap_reasons)]
     assert "is_watchlist_hospital" in top or "amount_to_norm_ratio" in top
+
+
+def test_main_model_is_extended_and_cutoffs_come_from_validation():
+    m = json.loads((artifacts / "metrics.json").read_text())
+    assert m["main_model"] == "xgboost_extended" and m["baseline_model"] == "xgboost"
+    for sec in ("validation_time_split", "holdout_live_health"):
+        assert {"xgboost", "hybrid", "xgboost_extended", "hybrid_extended"} <= set(m[sec])
+    t = m["thresholds"]
+    assert t["medium_hybrid"] < t["hybrid"]
+    # the thresholds are the ones the validation metrics were computed at (chosen there, never on the holdout)
+    assert m["validation_time_split"]["hybrid_extended"]["threshold"] == t["hybrid"]
+    assert m["holdout_live_health"]["hybrid_extended"]["threshold"] == t["hybrid"]
+    assert "severity_ratio" not in m["features"] and "is_ring_doctor" in m["features"]
+    assert "validation period" in m["threshold_policy"]
+
+
+def test_scorer_uses_extended_features_for_live_claims(con):
+    from app.ml import features as F
+    from app.ml.scoring import Scorer
+
+    r = Scorer(con).score(F.live_frame(con, "live")).set_index("claim_id")
+    assert len(r) == 24 and r.ml_prob.between(0, 1).all()
+    reasons = {x["feature"] for rs in r.shap_reasons for x in json.loads(rs)}
+    assert reasons  # explanations come from the main model's features

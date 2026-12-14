@@ -7,6 +7,17 @@ from ..services.claims_service import one, rows
 
 WINDOW_DAYS = 14
 
+# Warehouse claims and the live arrivals as one table, so a live claim also sees earlier live claims on its policy.
+ALL_CLAIMS = r"""all_claims as (
+  select claim_id, policy_number, cast(submission_date as date) as submission_date, claim_amount, claim_status,
+         procedure_code, treating_doctor, 'warehouse' as source from silver.claims
+  union all
+  select clm_no, policy_ref, cast(cast(submitted_at as timestamp) as date),
+         cast(regexp_replace(claimed_amount, 'Rs\.|/-|,|\s', '', 'g') as double),
+         upper(left(status, 1)) || lower(substr(status, 2)), procedure_code, treating_doctor, 'live'
+  from live.tpa_claims_raw
+)"""
+
 
 def make_tools(con) -> dict:
     """Build the six tools bound to one read-only connection. Returns {name: tool}."""
@@ -30,7 +41,7 @@ def make_tools(con) -> dict:
 
     @tool
     def get_policy_history(policy_number: str) -> dict:
-        """Policy tenure and every claim on the policy (id, date, amount, status)."""
+        """Policy tenure and every claim on the policy, warehouse history and live arrivals (id, date, amount, status)."""
         pol = one(
             con,
             "select policy_number, product_name, sum_insured, first_inception_date, period_start, period_end, policy_status "
@@ -39,11 +50,17 @@ def make_tools(con) -> dict:
         )
         claims = rows(
             con,
-            "select claim_id, submission_date, claim_amount, claim_status, procedure_code "
-            "from silver.claims where policy_number = ? order by submission_date",
+            f"with {ALL_CLAIMS} select claim_id, submission_date, claim_amount, claim_status, procedure_code, source "
+            "from all_claims where policy_number = ? order by submission_date, claim_id",
             [policy_number],
         )
-        return {"policy": pol, "claims_on_policy": claims, "n_claims": len(claims)}
+        return {
+            "policy": pol,
+            "claims_on_policy": claims,
+            "n_claims": len(claims),
+            "n_warehouse": sum(c["source"] == "warehouse" for c in claims),
+            "n_live": sum(c["source"] == "live" for c in claims),
+        }
 
     @tool
     def find_similar_claims(claim_id: str) -> dict:
@@ -53,14 +70,14 @@ def make_tools(con) -> dict:
         near = "abs(date_diff('day', submission_date, cast(? as date))) <= ?"
         same_policy = rows(
             con,
-            f"select claim_id, submission_date, claim_amount, procedure_code, claim_status from silver.claims "
-            f"where policy_number = ? and claim_id <> ? and {near} order by submission_date",
+            f"with {ALL_CLAIMS} select claim_id, submission_date, claim_amount, procedure_code, claim_status, source "
+            f"from all_claims where policy_number = ? and claim_id <> ? and {near} order by submission_date",
             [c["policy_number"], claim_id, anchor, WINDOW_DAYS],
         )
         doctor = rows(
             con,
-            f"select claim_id, policy_number, submission_date, claim_amount from silver.claims "
-            f"where treating_doctor = ? and claim_id <> ? and {near} order by submission_date limit 10",
+            f"with {ALL_CLAIMS} select claim_id, policy_number, submission_date, claim_amount, source "
+            f"from all_claims where treating_doctor = ? and claim_id <> ? and {near} order by submission_date limit 10",
             [c["treating_doctor"], claim_id, anchor, WINDOW_DAYS],
         )
         return {
