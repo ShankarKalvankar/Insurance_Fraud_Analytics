@@ -47,8 +47,10 @@ describe('login flow', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
     await waitFor(() => expect(localStorage.getItem('fraud.token')).toBe('T0K'))
     await waitFor(() => expect(screen.getByText('Overview', { selector: 'a' })).toBeInTheDocument())
-    const overviewCall = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/overview'))
-    const headers = overviewCall?.[1]?.headers as Headers | undefined
-    expect(headers?.get('Authorization')).toBe('Bearer T0K')
+    await waitFor(() => {
+      const overviewCall = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/overview'))
+      const headers = overviewCall?.[1]?.headers as Headers | undefined
+      expect(headers?.get('Authorization')).toBe('Bearer T0K')
+    })
   })
 })

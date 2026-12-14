@@ -1,10 +1,15 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import Layout from './components/Layout'
 import { useAuth } from './lib/authContext'
+import Alerts from './pages/Alerts'
+import Audit from './pages/Audit'
 import ClaimDetail from './pages/ClaimDetail'
 import Claims from './pages/Claims'
+import Live from './pages/Live'
 import Login from './pages/Login'
 import Overview from './pages/Overview'
+import RunDetailPage from './pages/RunDetailPage'
+import Runs from './pages/Runs'
 
 function Protected({ children }: { children: React.ReactNode }) {
   const { authed } = useAuth()
@@ -21,6 +26,11 @@ export default function App() {
         <Route index element={<Overview />} />
         <Route path="claims" element={<Claims />} />
         <Route path="claims/:claimId" element={<ClaimDetail />} />
+        <Route path="live" element={<Live />} />
+        <Route path="runs" element={<Runs />} />
+        <Route path="runs/:runId" element={<RunDetailPage />} />
+        <Route path="alerts" element={<Alerts />} />
+        <Route path="audit" element={<Audit />} />
         <Route path="*" element={<p className="p-8 text-slate-500">Page not found.</p>} />
       </Route>
     </Routes>

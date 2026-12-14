@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 
 from ..agent import graph as G
 from ..agent import runner as R
+from ..agent.nodes import evidence_catalog
 from ..agent.schemas import HumanDecision
 from ..db import sqlite_session
 from ..deps import current_user, get_duck, get_session
@@ -131,6 +132,7 @@ def run_detail(run_id: str, session=Depends(get_session)):
         state = G.final_state(run_id)
     except Exception:  # noqa: BLE001 - no checkpoint yet (run just started)
         state = {}
+    evidence = evidence_catalog(state) if state.get("claim") else {}
     keep = (
         "enrichment",
         "doc_findings",
@@ -153,6 +155,7 @@ def run_detail(run_id: str, session=Depends(get_session)):
             for d in decisions
         ],
         "state": {k: state.get(k) for k in keep},
+        "evidence": evidence,  # id -> text for every id the verdict may cite
     }
 
 

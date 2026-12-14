@@ -533,3 +533,28 @@ def test_policy_history_counts_live_and_warehouse_claims(client):
         assert own["claims_on_policy"][0]["claim_amount"] == 850200
     finally:
         con.close()
+
+
+def test_run_detail_resolves_evidence_ids_to_text(client, example_run):
+    r = client.get(f"/api/runs/{example_run}").json()
+    assert r["verdict"]["evidence"] and all(i in r["evidence"] for i in r["verdict"]["evidence"])
+    assert "watchlist" in r["evidence"]["hospital:watchlist"]
+
+
+def test_live_claims_listing(client):
+    j = client.get("/api/live/claims").json()
+    assert j["total"] == 24 and len(j["items"]) == 24
+    ex = next(i for i in j["items"] if i["claim_id"] == EXAMPLE)
+    assert (
+        ex["claim_amount"] == 850200
+        and ex["risk_band"] in ("High", "Medium", "Low")
+        and ex["hybrid_score"] is not None
+    )
+    assert j["next_to_replay"] is None or j["next_to_replay"] in {i["claim_id"] for i in j["items"]}
+    # replaying marks the claim with its run
+    nxt = j["next_to_replay"]
+    if nxt:
+        run_id = client.post("/api/claims/live/replay", params={"claim_id": nxt}).json()["run_id"]
+        again = {i["claim_id"]: i for i in client.get("/api/live/claims").json()["items"]}
+        assert again[nxt]["run_id"] == run_id
+        wait_for(client, run_id, {"waiting_for_approval", "cleared", "completed", "failed"})

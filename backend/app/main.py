@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings
 from .db import sqlite_engine
-from .routers import alerts, audit, auth, claims, model, overview, runs, settings
+from .routers import alerts, audit, auth, claims, live, model, overview, runs, settings
 
 log = logging.getLogger("fraud.api")
 
@@ -39,6 +39,7 @@ def create_app() -> FastAPI:
     )
     for r in (
         auth.router,
+        live.router,
         runs.router,  # before claims: /claims/live/replay must win over /claims/{claim_id}
         claims.router,
         overview.router,

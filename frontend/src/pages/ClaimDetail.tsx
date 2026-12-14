@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { api } from '../lib/api'
 import { dateTime, num, pct, rupees, shortDate } from '../lib/format'
 import type { ClaimDetail as Detail, ClaimEvent, DocsResponse } from '../lib/types'
+import AgentPanel from '../components/AgentPanel'
 import DocumentViewer from '../components/DocumentViewer'
 import { RuleFactors, ShapBars, Timeline } from '../components/Explain'
 import { Card, ErrorBox, KV, RiskBadge, Spinner } from '../components/ui'
@@ -103,6 +104,8 @@ export default function ClaimDetail() {
           </ul>
         </Card>
       )}
+
+      <AgentPanel claimId={claimId} />
 
       <Card title="Documents and OCR checks">
         {docs.isPending ? <Spinner /> : docs.isError ? <ErrorBox error={docs.error} retry={() => docs.refetch()} /> : <DocumentViewer data={docs.data} />}

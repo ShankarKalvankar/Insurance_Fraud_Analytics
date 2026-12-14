@@ -1,5 +1,6 @@
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '../lib/authContext'
+import MockBanner from './MockBanner'
 
 const link = ({ isActive }: { isActive: boolean }) =>
   `rounded px-3 py-1.5 text-sm font-medium ${isActive ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-200'}`
@@ -15,10 +16,15 @@ export default function Layout() {
           <nav className="ml-4 flex gap-1">
             <NavLink to="/" end className={link}>Overview</NavLink>
             <NavLink to="/claims" className={link}>Claims</NavLink>
+            <NavLink to="/live" className={link}>Live claims</NavLink>
+            <NavLink to="/runs" className={link}>Agent runs</NavLink>
+            <NavLink to="/alerts" className={link}>Alerts</NavLink>
+            <NavLink to="/audit" className={link}>Audit</NavLink>
           </nav>
           <button onClick={logout} className="ml-auto text-sm text-slate-600 hover:underline">Sign out</button>
         </div>
       </header>
+      <MockBanner />
       <main className="mx-auto max-w-7xl px-4 py-5">
         <Outlet />
       </main>

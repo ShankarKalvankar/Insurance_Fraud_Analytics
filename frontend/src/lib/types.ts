@@ -122,3 +122,87 @@ export interface ModelMetrics {
     caveat: string
   }
 }
+
+export type RunStatus = 'running' | 'waiting_for_approval' | 'completed' | 'failed' | 'cleared'
+
+export interface Verdict {
+  risk: 'low' | 'medium' | 'high'
+  confidence: number
+  reasons: string[]
+  evidence: string[]
+  recommended_action: Action
+  summary: string
+  final_action?: string | null
+  risk_band?: string | null
+}
+export type Action = 'clear' | 'request_documents' | 'hold' | 'refer_to_siu'
+
+export interface RunStep {
+  id: number
+  node: string
+  status: 'ok' | 'failed' | 'skipped' | 'waiting_for_approval'
+  started_at: string | null
+  finished_at: string | null
+  summary: string | null
+  tokens: number | null
+  cost: number | null
+}
+
+export interface Run {
+  run_id: string
+  claim_id: string
+  status: RunStatus
+  started_at: string
+  finished_at: string | null
+  started_by: string | null
+  verdict: Verdict | null
+  report: string | null
+}
+
+export interface RunDetail extends Run {
+  steps: RunStep[]
+  decisions: { decision: string; comment: string; decided_by: string; decided_at: string }[]
+  evidence: Record<string, string>
+  state: { final_action?: string | null; risk_band?: string | null; hybrid_score?: number | null }
+}
+
+export interface Alert {
+  alert_id: string
+  rule_id: string
+  claim_id: string
+  severity: string
+  message: string
+  triggered_at: string
+  acknowledged: boolean
+  acknowledged_by: string | null
+}
+
+export interface AuditRow {
+  id: number
+  ts: string
+  user: string
+  action: string
+  entity_type: string
+  entity_id: string | null
+  claim_id: string | null
+  before: Record<string, unknown> | null
+  after: Record<string, unknown> | null
+  detail: string | null
+}
+
+export interface LiveClaim {
+  claim_id: string
+  policy_number: string
+  hospital_id: string
+  procedure_code: string
+  claim_amount: number
+  submitted_on: string
+  rule_score: number | null
+  ml_prob: number | null
+  hybrid_score: number | null
+  risk_band: RiskBand | null
+  run_id: string | null
+  run_status: RunStatus | null
+}
+
+export interface Paged<T> { items: T[]; total: number; page: number; page_size: number }

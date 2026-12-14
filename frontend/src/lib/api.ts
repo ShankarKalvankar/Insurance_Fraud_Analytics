@@ -15,6 +15,17 @@ export class ApiError extends Error {
 let onUnauthorized: () => void = () => {}
 export const setUnauthorizedHandler = (fn: () => void) => (onUnauthorized = fn)
 
+export const authHeaders = (): Record<string, string> => {
+  const t = getToken()
+  return t ? { Authorization: `Bearer ${t}` } : {}
+}
+
+/** Token missing/expired: clear it and send the user back to the login page. */
+export function handleUnauthorized() {
+  setToken(null)
+  onUnauthorized()
+}
+
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   const token = getToken()
@@ -26,10 +37,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   } catch {
     throw new ApiError(0, 'Cannot reach the API. Is the backend running on port 8000?')
   }
-  if (res.status === 401 && path !== '/auth/login') {
-    setToken(null)
-    onUnauthorized()
-  }
+  if (res.status === 401 && path !== '/auth/login') handleUnauthorized()
   if (!res.ok) {
     let msg = res.statusText
     try {

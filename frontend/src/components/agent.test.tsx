@@ -1,0 +1,115 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { setToken } from '../lib/api'
+import { jsonRes, mockFetch, renderApp, sse, sseRes } from '../test-utils'
+import AgentPanel from './AgentPanel'
+import MockBanner from './MockBanner'
+import Markdown from './Markdown'
+
+const mkStep = (id: number, node: string, status = 'ok', summary = `${node} done`) => ({
+  id, node, status, started_at: '2026-12-14T10:00:00', finished_at: '2026-12-14T10:00:01', summary, tokens: null, cost: null,
+})
+const verdict = {
+  risk: 'high', confidence: 0.95, reasons: ['Claim is 2.66x the procedure norm'], evidence: ['score:hybrid', 'doc:D3:bill_total'],
+  recommended_action: 'refer_to_siu', summary: 'High risk. Refer to SIU.',
+}
+const evidence = { 'score:hybrid': 'Hybrid score 86 (band High)', 'doc:D3:bill_total': 'Itemized bill: Bill total 571,500 vs claimed 850,200' }
+
+describe('agent panel: investigate -> live steps -> pause -> decision -> resume', () => {
+  beforeEach(() => { vi.unstubAllGlobals(); setToken('T0K') })
+
+  it('walks the whole flow and reconnects with ?after=<last step id>', async () => {
+    let phase: 'none' | 'waiting' | 'done' = 'none'
+    const calls = mockFetch([
+      ['GET', /\/api\/runs\?claim_id=C1/, () => ({ items: phase === 'none' ? [] : [{ run_id: 'RUN-1', status: phase === 'waiting' ? 'waiting_for_approval' : 'completed' }], total: 1 })],
+      ['POST', /\/investigate/, () => { phase = 'waiting'; return { run_id: 'RUN-1', status: 'running' } }],
+      ['GET', /\/stream\?after=0/, () => sseRes([
+        sse('step', mkStep(1, 'score', 'ok', 'Hybrid 88 (High)'), 1), sse('step', mkStep(2, 'enrich'), 2), sse('step', mkStep(3, 'doc_check', 'ok', '1 mismatch'), 3),
+        sse('step', mkStep(4, 'investigate'), 4), sse('step', mkStep(5, 'approve', 'waiting_for_approval', "Recommended action 'refer_to_siu' needs approval"), 5),
+        sse('waiting_for_approval', { status: 'waiting_for_approval' }),
+      ])],
+      ['GET', /\/stream\?after=5/, () => sseRes([sse('step', mkStep(6, 'approve', 'ok', 'Approve by analyst'), 6), sse('step', mkStep(7, 'report'), 7), sse('done', { status: 'completed' })])],
+      ['GET', /\/api\/runs\/RUN-1$/, () => phase === 'waiting'
+        ? { run_id: 'RUN-1', claim_id: 'C1', status: 'waiting_for_approval', started_at: '2026-12-14T10:00:00', finished_at: null, verdict, report: null, steps: [mkStep(5, 'approve', 'waiting_for_approval', "Recommended action 'refer_to_siu' needs approval")], decisions: [], evidence, state: {} }
+        : { run_id: 'RUN-1', claim_id: 'C1', status: 'completed', started_at: '2026-12-14T10:00:00', finished_at: '2026-12-14T10:00:05', verdict: { ...verdict, final_action: 'refer_to_siu' }, report: '# Case report: C1\n\n## Verdict\n- Risk: **high**', steps: [], decisions: [{ decision: 'approve', comment: 'Bill does not match', decided_by: 'analyst', decided_at: '2026-12-14T10:00:04' }], evidence, state: { final_action: 'refer_to_siu' } }],
+      ['POST', /\/decision/, () => { phase = 'done'; return { run_id: 'RUN-1', status: 'running' } }],
+    ])
+    renderApp(<AgentPanel claimId="C1" />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Investigate' }))
+
+    // live progress up to the pause
+    const form = await screen.findByRole('form', { name: 'Your decision' })
+    expect(screen.getByText('Hybrid 88 (High)')).toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Agent steps' })).getAllByRole('listitem')).toHaveLength(6)
+    expect(await screen.findByText('Claim is 2.66x the procedure norm')).toBeInTheDocument()  // verdict reasons
+    expect(screen.getByText('Itemized bill: Bill total 571,500 vs claimed 850,200')).toBeInTheDocument()  // evidence resolved to text
+    const streamCall = calls.find((c) => /stream\?after=0/.test(c.url))!
+    expect(new Headers(streamCall.init?.headers).get('Authorization')).toBe('Bearer T0K')  // fetch streaming, with the token
+
+    // a comment is required
+    const submit = within(form).getByRole('button', { name: 'Submit decision' })
+    expect(submit).toBeDisabled()
+    await userEvent.type(within(form).getByLabelText(/Comment/), 'ab')
+    expect(submit).toBeDisabled()
+    await userEvent.type(within(form).getByLabelText(/Comment/), 'c: bill does not match')
+    expect(submit).toBeEnabled()
+
+    // override shows the action picker
+    await userEvent.click(within(form).getByLabelText(/Override/))
+    expect(within(form).getByLabelText('Action')).toBeInTheDocument()
+    await userEvent.click(within(form).getByLabelText(/Approve/))
+    await userEvent.click(submit)
+
+    const decisionCall = await waitFor(() => { const c = calls.find((x) => x.method === 'POST' && /decision/.test(x.url)); expect(c).toBeTruthy(); return c! })
+    expect(decisionCall.body).toEqual({ decision: 'approve', comment: 'abc: bill does not match', override_action: null })
+
+    // reconnect picks up after the last step the client had (id 5), then shows report and the final action
+    await waitFor(() => expect(calls.some((c) => /stream\?after=5/.test(c.url))).toBe(true))
+    expect(await screen.findByText('Case report')).toBeInTheDocument()
+    expect(await screen.findByText(/Final action:/)).toBeInTheDocument()
+    expect(screen.queryByRole('form', { name: 'Your decision' })).not.toBeInTheDocument()
+  })
+
+  it('shows a server error as a toast when the decision is rejected', async () => {
+    mockFetch([
+      ['GET', /\/api\/runs\?claim_id=C1/, () => ({ items: [{ run_id: 'RUN-1', status: 'waiting_for_approval' }], total: 1 })],
+      ['GET', /\/stream/, () => sseRes([sse('step', mkStep(5, 'approve', 'waiting_for_approval', 'needs approval'), 5), sse('waiting_for_approval', {})])],
+      ['GET', /\/api\/runs\/RUN-1$/, () => ({ run_id: 'RUN-1', claim_id: 'C1', status: 'waiting_for_approval', started_at: '2026-12-14T10:00:00', finished_at: null, verdict, report: null, steps: [mkStep(5, 'approve', 'waiting_for_approval', 'needs approval')], decisions: [], evidence, state: {} })],
+      ['POST', /\/decision/, () => jsonRes({ detail: 'Run is completed, not waiting for approval' }, 409)],
+    ])
+    renderApp(<AgentPanel claimId="C1" />)
+    const form = await screen.findByRole('form', { name: 'Your decision' })
+    await userEvent.type(within(form).getByLabelText(/Comment/), 'looks wrong')
+    await userEvent.click(within(form).getByRole('button', { name: 'Submit decision' }))
+    expect(await screen.findByText(/not waiting for approval/)).toBeInTheDocument()
+  })
+})
+
+describe('mock LLM banner', () => {
+  beforeEach(() => vi.unstubAllGlobals())
+  it('is shown for the mock provider', async () => {
+    mockFetch([['GET', /\/api\/health/, () => ({ llm_provider: 'mock' })]])
+    renderApp(<MockBanner />)
+    expect(await screen.findByText(/Mock LLM is active/)).toBeInTheDocument()
+  })
+  it('is hidden for a real provider', async () => {
+    const calls = mockFetch([['GET', /\/api\/health/, () => ({ llm_provider: 'anthropic' })]])
+    renderApp(<MockBanner />)
+    await waitFor(() => expect(calls.length).toBe(1))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText(/Mock LLM is active/)).not.toBeInTheDocument()
+  })
+})
+
+describe('Markdown', () => {
+  it('renders headings, bullets and bold, and never injects HTML', () => {
+    const { container } = renderApp(<Markdown text={'# Title\n\n## Part\n- one **bold**\n- two\n\n<script>alert(1)</script>'} />)
+    expect(screen.getByRole('heading', { name: 'Title' })).toBeInTheDocument()
+    expect(container.querySelectorAll('li')).toHaveLength(2)
+    expect(container.querySelector('strong')?.textContent).toBe('bold')
+    expect(container.querySelector('script')).toBeNull()
+    expect(screen.getByText('<script>alert(1)</script>')).toBeInTheDocument()
+  })
+})
