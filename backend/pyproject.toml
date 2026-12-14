@@ -1,0 +1,20 @@
+[project]
+name = "fraud-platform-backend"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi", "uvicorn[standard]", "pydantic>=2", "pydantic-settings", "sqlalchemy>=2",
+  "duckdb", "pandas", "numpy", "pyarrow", "scikit-learn", "xgboost", "python-dotenv",
+]
+[project.optional-dependencies]
+dev = ["pytest", "ruff", "black"]
+
+[tool.ruff]
+line-length = 110
+[tool.ruff.lint]
+extend-ignore = ["B008"]  # FastAPI uses Depends()/Query() in defaults
+[tool.black]
+line-length = 110
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

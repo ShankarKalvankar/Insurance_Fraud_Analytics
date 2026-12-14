@@ -1,0 +1,20 @@
+.venv/
+.env
+var/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+node_modules/
+frontend/dist/
+backend/app/ml/artifacts/*.joblib
+Data/
+
+# large / generated
+*.duckdb
+*.sqlite
+*.joblib
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+.DS_Store
