@@ -1,0 +1,246 @@
+"""LLM layer. `get_llm()` returns a mock (default, offline, deterministic) or a LangChain chat model wrapper.
+
+Every structured call is validated with Pydantic and retried once; a second failure raises LLMOutputError,
+which the nodes turn into a failed step instead of crashing the run.
+"""
+
+import base64
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from pydantic import BaseModel
+
+from ..config import Settings, get_settings
+from .schemas import DocExtraction, ExtractedField, Verdict
+
+log = logging.getLogger("fraud.agent.llm")
+
+DEFAULT_MODELS = {"anthropic": "claude-sonnet-5-5", "openai": "gpt-4o", "ollama": "llama3.2-vision"}
+
+
+class LLMOutputError(RuntimeError):
+    """The model did not return a valid answer after one retry."""
+
+
+@dataclass
+class Usage:
+    model: str
+    tokens: int | None = None
+
+
+class BaseLLM:
+    name = "base"
+
+    # -- to implement
+    def _structured(self, task, schema, system, user, context, images):  # -> (raw, Usage)
+        raise NotImplementedError
+
+    def _text(self, task, system, user, context):  # -> (str, Usage)
+        raise NotImplementedError
+
+    # -- shared behaviour
+    def structured(
+        self,
+        task: str,
+        schema: type[BaseModel],
+        system: str,
+        user: str,
+        *,
+        context: dict | None = None,
+        images: list[tuple[str, bytes]] | None = None,
+        validate: Callable[[BaseModel], None] | None = None,
+    ) -> tuple[BaseModel, Usage]:
+        """Call, validate against `schema` (and the optional extra `validate`), retry once with the error appended."""
+        err = None
+        for attempt in (1, 2):
+            prompt = (
+                user if err is None else f"{user}\n\nYour previous answer was invalid ({err}). Answer again."
+            )
+            raw, usage = self._structured(task, schema, system, prompt, context or {}, images)
+            try:
+                obj = raw if isinstance(raw, schema) else schema.model_validate(raw)
+                if validate:
+                    validate(obj)
+                log.info("llm %s task=%s attempt=%d tokens=%s", usage.model, task, attempt, usage.tokens)
+                return obj, usage
+            except ValueError as e:  # pydantic.ValidationError is a ValueError
+                err = str(e).replace("\n", " ")[:300]
+                log.warning("llm task=%s attempt=%d invalid: %s", task, attempt, err)
+        raise LLMOutputError(f"{task}: invalid output after retry: {err}")
+
+    def text(self, task: str, system: str, user: str, *, context: dict | None = None) -> tuple[str, Usage]:
+        return self._text(task, system, user, context or {})
+
+
+# ---------------------------------------------------------------------------------------------- mock
+class MockLLM(BaseLLM):
+    """Deterministic, offline. Builds schema-valid answers from `context` (data prepared by the nodes); ignores prompt text,
+    so it cannot be steered by document content."""
+
+    name = "mock"
+
+    def _usage(self):
+        return Usage(model="mock", tokens=None)
+
+    def _structured(self, task, schema, system, user, context, images):
+        if task == "doc_extract":
+            return self._doc_extract(context), self._usage()
+        if task == "investigate":
+            return self._investigate(context), self._usage()
+        raise ValueError(f"mock has no handler for task {task}")
+
+    def _text(self, task, system, user, context):
+        if task == "report":
+            return render_report(context), self._usage()
+        raise ValueError(f"mock has no handler for task {task}")
+
+    @staticmethod
+    def _doc_extract(ctx: dict) -> DocExtraction:
+        """The mock 'reads' the document from the OCR fields already stored for it."""
+        out = {}
+        for f in ctx.get("ocr_fields", []):
+            if f["field_name"] in DocExtraction.model_fields:
+                out[f["field_name"]] = ExtractedField(
+                    value=None if f["value"] is None else str(f["value"]),
+                    confidence=float(f["confidence"] or 0.0),
+                )
+        return DocExtraction(**out)
+
+    @staticmethod
+    def _investigate(ctx: dict) -> Verdict:
+        band = ctx.get("risk_band")
+        ids = ctx["evidence_ids"]
+        high_doc = ctx.get("high_doc_mismatch", False)
+        risk = "high" if band == "High" else "medium" if band == "Medium" else "low"
+        if high_doc and risk != "high":
+            risk = "high" if band == "Medium" else "medium"
+        cited = [i for i in ids if i.startswith(("score:hybrid", "rule:", "hospital:", "doc:", "enrich:"))]
+        cited = cited[:12] or ids[:1]
+        if risk == "high":
+            action = "refer_to_siu" if (ctx.get("watchlist") and high_doc) else "hold"
+        elif risk == "medium":
+            action = "request_documents" if (ctx.get("doc_issues") or ctx.get("no_docs")) else "clear"
+        else:
+            action = "clear"
+        reasons = ctx["reason_texts"][:6] or ["No strong risk signals in the available data."]
+        return Verdict(
+            risk=risk,
+            confidence=round(min(0.95, 0.5 + 0.07 * len(cited)), 2),
+            reasons=reasons,
+            evidence=cited,
+            recommended_action=action,
+            summary=(
+                f"{risk.capitalize()} risk (hybrid score {ctx.get('hybrid_score')}, band {band}). "
+                + " ".join(r.rstrip(".") + "." for r in reasons[:3])
+                + f" Recommended action: {action.replace('_', ' ')}."
+            ),
+        )
+
+
+def render_report(c: dict) -> str:
+    """Markdown case report from prepared state. Used by the mock and as the fallback if the real LLM fails."""
+    v = c.get("verdict") or {}
+    hd = c.get("human_decision")
+    lines = [
+        f"# Case report: {c['claim_id']}",
+        "",
+        f"**Risk band:** {c.get('risk_band')} (hybrid {c.get('hybrid_score')}, rules {c.get('rule_score')}, ML {c.get('ml_score')})  ",
+        f"**Claim:** {c.get('claim_summary', '')}",
+        "",
+        "## Why it was flagged",
+        *[f"- {t}" for t in c.get("reason_texts", [])],
+        "",
+        "## Document check",
+        *[f"- {t}" for t in c.get("doc_lines", ["No document findings."])],
+        "",
+        "## Investigator verdict",
+        f"- Risk: **{v.get('risk', 'n/a')}** (confidence {v.get('confidence', 'n/a')})",
+        f"- Recommended action: **{str(v.get('recommended_action', 'n/a')).replace('_', ' ')}**",
+        f"- Summary: {v.get('summary', 'No verdict (the investigation step failed).')}",
+        "",
+        "## Human decision",
+    ]
+    if hd:
+        lines += [
+            f"- {hd['decision'].capitalize()} by {hd.get('user', 'analyst')}: {hd['comment']}",
+            f"- Final action: **{str(c.get('final_action')).replace('_', ' ')}**",
+        ]
+    else:
+        lines.append(
+            f"- No approval needed. Final action: **{str(c.get('final_action')).replace('_', ' ')}**"
+        )
+    lines += [
+        "",
+        "_Generated from model scores, rules and document checks on synthetic data. A person decides._",
+    ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------------------------- real providers
+class LangChainLLM(BaseLLM):
+    """Wraps a LangChain chat model (anthropic / openai / ollama). Uses `with_structured_output`."""
+
+    def __init__(self, model, name: str):
+        self.model, self.name = model, name
+
+    def _messages(self, system, user, images):
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        content: list = [{"type": "text", "text": user}]
+        for mime, img in images or []:  # images are (mime type, bytes)
+            b64 = base64.b64encode(img).decode()
+            content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+        return [SystemMessage(system), HumanMessage(content)]
+
+    @staticmethod
+    def _tokens(msg) -> int | None:
+        um = getattr(msg, "usage_metadata", None) or {}
+        return um.get("total_tokens")
+
+    def _structured(self, task, schema, system, user, context, images):
+        res = self.model.with_structured_output(schema, include_raw=True).invoke(
+            self._messages(system, user, images)
+        )
+        usage = Usage(self.name, self._tokens(res.get("raw")))
+        if res.get("parsing_error"):
+            raise ValueError(str(res["parsing_error"]))
+        return res["parsed"], usage
+
+    def _text(self, task, system, user, context):
+        msg = self.model.invoke(self._messages(system, user, None))
+        content = (
+            msg.content
+            if isinstance(msg.content, str)
+            else "".join(b.get("text", "") for b in msg.content if isinstance(b, dict))
+        )
+        return content, Usage(self.name, self._tokens(msg))
+
+
+def get_llm(settings: Settings | None = None) -> BaseLLM:
+    s = settings or get_settings()
+    provider = s.llm_provider.lower()
+    if provider == "mock":
+        return MockLLM()
+    model = s.llm_model or DEFAULT_MODELS.get(provider)
+    if provider == "anthropic":
+        if not s.anthropic_api_key:
+            raise RuntimeError("LLM_PROVIDER=anthropic but ANTHROPIC_API_KEY is empty (set it in .env)")
+        from langchain_anthropic import ChatAnthropic
+
+        return LangChainLLM(ChatAnthropic(model=model, api_key=s.anthropic_api_key), f"anthropic:{model}")
+    if provider == "openai":
+        if not s.openai_api_key:
+            raise RuntimeError("LLM_PROVIDER=openai but OPENAI_API_KEY is empty (set it in .env)")
+        from langchain_openai import ChatOpenAI
+
+        return LangChainLLM(
+            ChatOpenAI(model=model, api_key=s.openai_api_key, temperature=0), f"openai:{model}"
+        )
+    if provider == "ollama":
+        from langchain_ollama import ChatOllama
+
+        return LangChainLLM(
+            ChatOllama(model=model, base_url=s.ollama_base_url, temperature=0), f"ollama:{model}"
+        )
+    raise RuntimeError(f"Unknown LLM_PROVIDER '{provider}' (mock | anthropic | openai | ollama)")

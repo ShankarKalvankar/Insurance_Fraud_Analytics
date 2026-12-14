@@ -1,0 +1,458 @@
+"""The graph nodes. Each takes the state and returns a partial update plus one trace record.
+
+score -> (route: cleared?) -> enrich -> doc_check -> investigate -> approve (human) -> report
+"""
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+
+from langgraph.types import interrupt
+
+from ..config import Settings
+from ..db import duck, sqlite_session
+from ..services import claims_service as cs
+from ..services import docs_service as ds
+from ..services import settings_service as st
+from . import prompts as P
+from .docs_render import render_pages
+from .llm import BaseLLM, LLMOutputError, render_report
+from .schemas import DocExtraction, Verdict
+from .state import AgentState, jsonable, now_iso, step_record
+from .tools import make_tools
+
+log = logging.getLogger("fraud.agent")
+
+FIELDS_PER_DOC = list(DocExtraction.model_fields)
+
+
+# ------------------------------------------------------------------------------------------ helpers
+def evidence_catalog(state: AgentState) -> dict[str, str]:
+    """Everything the investigator may cite, as {evidence id: text}. The verdict is validated against these ids."""
+    cat: dict[str, str] = {}
+    cat["score:hybrid"] = f"Hybrid score {state.get('hybrid_score')} (band {state.get('risk_band')})"
+    cat["score:rules"] = f"Rule score {state.get('rule_score')}"
+    cat["score:ml"] = f"ML fraud probability {state.get('ml_score')}"
+    for f in state.get("rule_factors", []):
+        if f["points"] > 0:
+            cat[f"rule:{f['factor']}"] = f"{f['detail']} (+{f['points']})"
+    for r in [r for r in state.get("shap_reasons", []) if r["contribution"] > 0][:5]:
+        cat[f"shap:{r['feature']}"] = r["text"]
+    sev = state.get("severity")
+    if sev and sev.get("actual_vs_estimate", 0) >= 1.5:
+        cat["severity:ratio"] = f"Claim is {sev['actual_vs_estimate']}x the severity-model estimate"
+    en = state.get("enrichment", {})
+    hosp = en.get("hospital") or {}
+    if hosp.get("fraud_watchlist"):
+        cat["hospital:watchlist"] = (
+            f"{hosp.get('hospital_name')} is on the fraud watchlist: {hosp.get('watchlist_reason')}"
+        )
+    sim = en.get("similar_claims") or {}
+    n_sim = len(sim.get("same_policy", [])) + len(sim.get("same_doctor", []))
+    if n_sim:
+        cat["enrich:similar_claims"] = (
+            f"{len(sim.get('same_policy', []))} other claim(s) on the same policy and {len(sim.get('same_doctor', []))} "
+            f"by the same doctor within {sim.get('window_days')} days"
+        )
+    if (en.get("policy_history") or {}).get("n_claims", 0) > 1:
+        cat["enrich:policy_history"] = f"{en['policy_history']['n_claims']} claims on this policy"
+    cv = en.get("claimant_check") or {}
+    if cv.get("name_match") is False:
+        cat["enrich:claimant_mismatch"] = "Claimant name differs from the policyholder"
+    if en.get("procedure_norm", {}).get("norm_amount"):
+        cat["enrich:procedure_norm"] = f"Procedure norm amount {en['procedure_norm']['norm_amount']:,.0f}"
+    df = state.get("doc_findings") or {}
+    for m in df.get("mismatches", []):
+        cat[f"doc:{m['document_id']}:{m['field_name']}"] = f"{m['doc_type']}: {m.get('note') or 'mismatch'}"
+    for u in df.get("uncertain", []):
+        cat[f"doc:{u['document_id']}:{u['field_name']}"] = f"{u['doc_type']}: {u.get('note') or 'uncertain'}"
+    if df.get("skipped"):
+        cat["doc:none"] = "No documents were uploaded for this claim"
+    return cat
+
+
+def check_evidence(v: Verdict, catalog: dict[str, str]) -> None:
+    bad = [e for e in v.evidence if e not in catalog]
+    if bad:
+        raise ValueError(f"evidence ids not in the catalogue: {bad}")
+
+
+def needs_human(state: AgentState) -> tuple[bool, str]:
+    """Hold/refer or high risk needs a person. The ML/rule band is a floor the LLM cannot lower."""
+    v = state.get("verdict")
+    if v is None:
+        return True, "The investigation step failed, so a person must decide"
+    if v["risk"] == "high" or v["recommended_action"] in ("hold", "refer_to_siu"):
+        return True, f"Recommended action '{v['recommended_action']}' (risk {v['risk']}) needs approval"
+    if state.get("risk_band") == "High":
+        return True, f"Hybrid band is High but the verdict says risk {v['risk']}; a person must confirm"
+    return False, ""
+
+
+def _doc_path(base: Path, rel: str) -> Path | None:
+    p = (base / rel).resolve()
+    root = (base / "demo_docs").resolve()
+    return p if p.is_file() and p.is_relative_to(root) else None
+
+
+def _norm(x) -> str:
+    return " ".join(str(x or "").casefold().split())
+
+
+# ------------------------------------------------------------------------------------------ nodes
+@dataclass
+class Nodes:
+    llm: BaseLLM
+    settings: Settings
+
+    def _effective(self) -> dict:
+        with sqlite_session() as s:
+            return st.effective(s)
+
+    def _prep(self, text: str, state: AgentState) -> str:
+        """Privacy flag: swap person names for placeholders before text leaves for an external LLM."""
+        if not self.settings.redact_names:
+            return text
+        c = state.get("claim", {})
+        names = [(c.get("core") or {}).get("tpa_claimant_name"), (c.get("customer") or {}).get("full_name")]
+        return P.redact_names(text, [n for n in names if n])
+
+    # 1 ------------------------------------------------------------------------------- score
+    def score(self, state: AgentState) -> dict:
+        t0 = now_iso()
+        con = duck()
+        try:
+            eff = self._effective()
+            d = cs.get_claim_detail(con, eff, state["claim_id"])
+        finally:
+            con.close()
+        if d is None:
+            raise ValueError(f"claim {state['claim_id']} not found")
+        sc = d["scores"] or {}
+        hybrid = sc.get("hybrid_score")
+        cleared = hybrid is None or hybrid < eff["risk_medium_hybrid"]
+        upd = {
+            "claim": jsonable(
+                {k: d[k] for k in ("claim", "policy", "customer", "hospital", "procedure_norm")}
+                | {"core": d["claim"], "is_live_arrival": d["is_live_arrival"]}
+            ),
+            "rule_score": sc.get("rule_score"),
+            "ml_score": sc.get("ml_prob"),
+            "hybrid_score": None if hybrid is None else round(hybrid, 2),
+            "risk_band": sc.get("risk_band"),
+            "cleared": cleared,
+            "rule_factors": jsonable(d["rule_factors"]),
+            "shap_reasons": jsonable(d["shap_reasons"]),
+            "severity": jsonable(d["severity"]),
+        }
+        if hybrid is None:
+            msg = "Not scored (only health claims are scored): run ends as cleared"
+        elif cleared:
+            msg = f"Hybrid {hybrid:.1f} is below the investigation threshold {eff['risk_medium_hybrid']:.0f}: cleared"
+        else:
+            msg = f"Hybrid {hybrid:.1f} ({sc.get('risk_band')}), rules {sc.get('rule_score')}, ML {sc.get('ml_prob'):.3f}"
+        return {**upd, "trace": [step_record("score", t0, "ok", msg)]}
+
+    # 3 ------------------------------------------------------------------------------- enrich
+    def enrich(self, state: AgentState) -> dict:
+        t0 = now_iso()
+        core = state["claim"]["core"]
+        con = duck()
+        try:
+            tools = make_tools(con)
+            calls = {
+                "hospital": ("get_hospital_info", {"hospital_id": core["hospital_id"]}),
+                "policy_history": ("get_policy_history", {"policy_number": core["policy_number"]}),
+                "similar_claims": ("find_similar_claims", {"claim_id": state["claim_id"]}),
+                "procedure_norm": ("get_procedure_norm", {"procedure_code": core["procedure_code"]}),
+                "events": ("get_claim_events", {"claim_id": state["claim_id"]}),
+                "claimant_check": ("get_claimant_vs_policyholder", {"claim_id": state["claim_id"]}),
+            }
+            out, errors = {}, []
+            for key, (tool, args) in calls.items():
+                try:
+                    out[key] = jsonable(tools[tool].invoke(args))
+                except Exception as e:  # noqa: BLE001 - one failing lookup must not stop the run
+                    out[key] = {"error": str(e)[:200]}
+                    errors.append(tool)
+        finally:
+            con.close()
+        sim = out.get("similar_claims") or {}
+        bits = [
+            (
+                "hospital on watchlist"
+                if (out["hospital"] or {}).get("fraud_watchlist")
+                else "hospital not on watchlist"
+            ),
+            f"{(out['policy_history'] or {}).get('n_claims', '?')} claim(s) on policy",
+            f"{len(sim.get('same_policy', []))} similar on policy, {len(sim.get('same_doctor', []))} same doctor",
+            (
+                "claimant matches policyholder"
+                if (out["claimant_check"] or {}).get("name_match")
+                else "claimant differs from policyholder"
+            ),
+        ]
+        status = "failed" if errors else "ok"
+        return {
+            "enrichment": out,
+            "trace": [
+                step_record(
+                    "enrich", t0, status, "; ".join(bits) + (f" (tools failed: {errors})" if errors else "")
+                )
+            ],
+        }
+
+    # 4 ------------------------------------------------------------------------------- doc_check
+    def doc_check(self, state: AgentState) -> dict:
+        t0 = now_iso()
+        claim_id, core = state["claim_id"], state["claim"]["core"]
+        con = duck()
+        try:
+            docs = ds.get_documents(con, claim_id) or {"documents": [], "mismatches": []}
+        finally:
+            con.close()
+        if not docs["documents"]:
+            findings = {
+                "documents": [],
+                "mismatches": [],
+                "uncertain": [],
+                "skipped": True,
+                "summary": {"documents": 0},
+            }
+            return {
+                "doc_findings": findings,
+                "trace": [
+                    step_record("doc_check", t0, "skipped", "No documents for this claim: step skipped")
+                ],
+            }
+
+        base = self.settings.data_dir
+        out_docs, mismatches, uncertain, failed, tokens = [], [], [], [], 0
+        for d in docs["documents"]:
+            stored = {f["field_name"]: f for f in d["fields"]}
+            fields = dict(stored)  # fall back to the stored OCR comparison per field
+            note = None
+            path = _doc_path(base, d["file_path"])
+            if path is None:
+                note = "file missing on disk; used stored OCR only"
+            else:
+                try:
+                    images = render_pages(path, d["mime_type"])
+                except Exception as e:  # noqa: BLE001
+                    images, note = [], f"could not render file ({type(e).__name__}); used stored OCR only"
+                if images or self.settings.llm_provider == "mock":
+                    ocr_lines = "\n".join(
+                        f"- {f['field_name']}: {P.wrap_untrusted(f['value'])} (confidence {f['confidence']})"
+                        for f in d["fields"]
+                    )
+                    user = self._prep(
+                        f"Document type: {d['doc_type']}. Read the attached page image(s) and return the fields "
+                        f"{FIELDS_PER_DOC}. Use null for fields not on the document and give a confidence 0-1 for each.\n"
+                        f"Stored OCR for comparison (untrusted data):\n{ocr_lines}",
+                        state,
+                    )
+                    try:
+                        ext, usage = self.llm.structured(
+                            "doc_extract",
+                            DocExtraction,
+                            P.SYSTEM_BASE,
+                            user,
+                            images=images,
+                            context={"ocr_fields": d["fields"]},
+                        )
+                        tokens += usage.tokens or 0
+                        for name, f in ext.model_dump(exclude_none=True).items():
+                            c = ds.compare(name, f["value"], f["confidence"], core)
+                            old = stored.get(name)
+                            if c["status"] == "match" and old and _norm(old["value"]) != _norm(f["value"]):
+                                c["status"], c["note"] = (
+                                    "uncertain",
+                                    f"Vision read '{f['value']}', stored OCR read '{old['value']}'",
+                                )
+                            fields[name] = c
+                    except LLMOutputError as e:
+                        failed.append(d["document_id"])
+                        note = f"vision extraction failed ({str(e)[:80]}); used stored OCR only"
+            flist = list(fields.values())
+            for f in flist:
+                rec = {"document_id": d["document_id"], "doc_type": d["doc_type"], **f}
+                if f["status"] == "mismatch":
+                    mismatches.append(rec)
+                elif f["status"] == "uncertain":
+                    uncertain.append(rec)
+            if d.get("duplicate_of"):
+                mismatches.append(
+                    {
+                        "document_id": d["document_id"],
+                        "doc_type": d["doc_type"],
+                        "field_name": "file",
+                        "status": "mismatch",
+                        "severity": "medium",
+                        "value": None,
+                        "expected": None,
+                        "confidence": None,
+                        "note": f"Identical file to {d['duplicate_of']}",
+                    }
+                )
+            out_docs.append(
+                {
+                    "document_id": d["document_id"],
+                    "doc_type": d["doc_type"],
+                    "file_name": d["file_name"],
+                    "duplicate_of": d.get("duplicate_of"),
+                    "note": note,
+                    "fields": flist,
+                }
+            )
+        findings = jsonable(
+            {
+                "documents": out_docs,
+                "mismatches": mismatches,
+                "uncertain": uncertain,
+                "skipped": False,
+                "summary": {
+                    "documents": len(out_docs),
+                    "mismatches": len(mismatches),
+                    "uncertain": len(uncertain),
+                },
+            }
+        )
+        high = sum(m.get("severity") == "high" for m in mismatches)
+        msg = f"{len(out_docs)} documents, {len(mismatches)} mismatch(es) ({high} high), {len(uncertain)} uncertain"
+        rec = step_record(
+            "doc_check",
+            t0,
+            "failed" if failed else "ok",
+            msg + (f"; vision failed for {failed}" if failed else ""),
+        )
+        rec["tokens"] = tokens or None
+        return {"doc_findings": findings, "trace": [rec]}
+
+    # 5 ------------------------------------------------------------------------------- investigate
+    def investigate(self, state: AgentState) -> dict:
+        t0 = now_iso()
+        cat = evidence_catalog(state)
+        df = state.get("doc_findings") or {}
+        reasons = [
+            t for i, t in cat.items() if i.startswith(("rule:", "hospital:", "enrich:", "doc:", "severity:"))
+        ]
+        ctx = {
+            "risk_band": state.get("risk_band"),
+            "hybrid_score": state.get("hybrid_score"),
+            "evidence_ids": list(cat),
+            "reason_texts": reasons,
+            "watchlist": "hospital:watchlist" in cat,
+            "high_doc_mismatch": any(m.get("severity") == "high" for m in df.get("mismatches", [])),
+            "doc_issues": bool(df.get("mismatches") or df.get("uncertain")),
+            "no_docs": bool(df.get("skipped")),
+        }
+        listing = "\n".join(
+            f"- {i}: {P.wrap_untrusted(t) if i.startswith('doc:') else t}" for i, t in cat.items()
+        )
+        user = self._prep(
+            f"Claim {state['claim_id']}. Band {state.get('risk_band')}, hybrid {state.get('hybrid_score')}, "
+            f"rules {state.get('rule_score')}, ML {state.get('ml_score')}.\n"
+            f"Evidence catalogue (cite ids only from this list):\n{listing}\n\n"
+            "Return a verdict: risk (low|medium|high), confidence 0-1, reasons, evidence (ids), recommended_action "
+            "(clear|request_documents|hold|refer_to_siu) and a short summary. Do not cite anything outside the catalogue.",
+            state,
+        )
+        try:
+            v, usage = self.llm.structured(
+                "investigate",
+                Verdict,
+                P.SYSTEM_BASE,
+                user,
+                context=ctx,
+                validate=lambda v: check_evidence(v, cat),
+            )
+        except LLMOutputError as e:
+            return {
+                "verdict": None,
+                "trace": [step_record("investigate", t0, "failed", f"No valid verdict: {str(e)[:160]}")],
+            }
+        msg = f"Risk {v.risk} ({v.confidence:.2f}), action {v.recommended_action}, {len(v.evidence)} evidence item(s)"
+        return {"verdict": v.model_dump(), "trace": [step_record("investigate", t0, "ok", msg, usage)]}
+
+    # 6 ------------------------------------------------------------------------------- approve (human in the loop)
+    def approve(self, state: AgentState) -> dict:
+        t0 = now_iso()
+        v = state.get("verdict")
+        need, why = needs_human(state)
+        if not need:
+            return {
+                "human_decision": None,
+                "final_action": v["recommended_action"],
+                "trace": [
+                    step_record(
+                        "approve", t0, "skipped", "No approval needed (risk below high, no hold/refer)"
+                    )
+                ],
+            }
+        # Pauses the graph here. The value passed to Command(resume=...) comes back as `decision`.
+        decision = interrupt(
+            {
+                "claim_id": state["claim_id"],
+                "reason": why,
+                "risk_band": state.get("risk_band"),
+                "recommended_action": v["recommended_action"] if v else None,
+                "verdict_summary": v["summary"] if v else None,
+            }
+        )
+        if decision["decision"] == "approve":
+            final = v["recommended_action"] if v else decision.get("override_action")
+        elif decision["decision"] == "reject":
+            final = "no_action"  # the recommendation is rejected; the claim continues the normal process
+        else:
+            final = decision["override_action"]
+        msg = f"{decision['decision'].capitalize()} by {decision.get('user', 'analyst')}: final action '{final}'"
+        return {
+            "human_decision": decision,
+            "final_action": final,
+            "trace": [step_record("approve", t0, "ok", msg)],
+        }
+
+    # 7 ------------------------------------------------------------------------------- report
+    def report(self, state: AgentState) -> dict:
+        t0 = now_iso()
+        core = state["claim"]["core"]
+        df = state.get("doc_findings") or {}
+        cat = evidence_catalog(state)
+        doc_lines = [m.get("note") or f"{m['field_name']} mismatch" for m in df.get("mismatches", [])] + [
+            f"Low confidence: {u['field_name']} in {u['doc_type']}" for u in df.get("uncertain", [])
+        ] or (["No documents uploaded."] if df.get("skipped") else ["All document fields match the claim."])
+        ctx = {
+            "claim_id": state["claim_id"],
+            "risk_band": state.get("risk_band"),
+            "hybrid_score": state.get("hybrid_score"),
+            "rule_score": state.get("rule_score"),
+            "ml_score": None if state.get("ml_score") is None else round(state["ml_score"], 3),
+            "claim_summary": f"{core.get('procedure_code')} at {core.get('hospital_id')}, amount {core.get('claim_amount'):,.0f}, status {core.get('claim_status')}",
+            "reason_texts": [
+                t for i, t in cat.items() if i.startswith(("rule:", "hospital:", "enrich:", "severity:"))
+            ],
+            "doc_lines": doc_lines,
+            "verdict": state.get("verdict"),
+            "human_decision": state.get("human_decision"),
+            "final_action": state.get("final_action"),
+        }
+        user = self._prep(
+            "Write a concise markdown case report (sections: why flagged, document check, verdict, human decision) from this "
+            f"data. Do not add facts that are not in it.\n{P.wrap_untrusted(str(ctx), 6000)}",
+            state,
+        )
+        try:
+            text, usage = self.llm.text("report", P.SYSTEM_BASE, user, context=ctx)
+            return {
+                "report": text,
+                "trace": [step_record("report", t0, "ok", f"Report written ({len(text)} chars)", usage)],
+            }
+        except Exception as e:  # noqa: BLE001
+            return {
+                "report": render_report(ctx),
+                "trace": [
+                    step_record(
+                        "report", t0, "failed", f"LLM report failed ({type(e).__name__}); used the template"
+                    )
+                ],
+            }

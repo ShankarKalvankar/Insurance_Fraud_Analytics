@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     random_seed: int = 42
 
     llm_provider: str = "mock"  # mock | anthropic | openai | ollama
+    llm_model: str = ""  # empty = a sensible default per provider
+    anthropic_api_key: str = ""  # keys live in .env only
+    openai_api_key: str = ""
+    ollama_base_url: str = "http://localhost:11434"
+    redact_names: bool = False  # replace person names with placeholders before text goes to an external LLM
     api_host: str = "0.0.0.0"
     api_port: int = 8000
 

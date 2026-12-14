@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings
 from .db import sqlite_engine
-from .routers import alerts, audit, auth, claims, model, overview, settings
+from .routers import alerts, audit, auth, claims, model, overview, runs, settings
 
 log = logging.getLogger("fraud.api")
 
@@ -29,7 +29,7 @@ def create_app() -> FastAPI:
             log.warning("DEV_MODE=true: running with default credentials (%s). Never expose this.", bad)
         yield
 
-    app = FastAPI(title="Insurance Fraud Platform API (synthetic data)", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Insurance Fraud Platform API (synthetic data)", version="0.4.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[o.strip() for o in s.cors_origins.split(",") if o.strip()],
@@ -39,6 +39,7 @@ def create_app() -> FastAPI:
     )
     for r in (
         auth.router,
+        runs.router,  # before claims: /claims/live/replay must win over /claims/{claim_id}
         claims.router,
         overview.router,
         model.router,

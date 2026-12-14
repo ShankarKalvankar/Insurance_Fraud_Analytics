@@ -1,7 +1,7 @@
 # Insurance Fraud Detection Platform (prototype, synthetic data)
 
 All data is synthetic. Numbers below are measured on that data and say nothing about real-world accuracy.
-Status: **Phases 0-3 done** (data, models, API, UI without the agent). Agent, agent UI, monitor and hardening come next (PROJECT_SPEC.md section 12).
+Status: **Phases 0-4 done** (data, models, API, UI without the agent panel, agent backend). Agent UI, monitor and hardening come next (PROJECT_SPEC.md section 12).
 
 ## Run
 
@@ -15,6 +15,15 @@ Without `make`: `.venv/bin/python backend/scripts/ingest.py`, then `score_all.py
 
 `DATA_DIR` (in `.env`, default `./Data`) is the only place the dataset path is set. `Data/` is never written to.
 Generated files: `var/fraud.duckdb`, `var/model_scores_writeback.csv`, `backend/app/ml/artifacts/`.
+
+## Agent (Phase 4, backend only)
+
+LangGraph: `score -> route -> enrich -> doc_check -> investigate -> approve (human) -> report`, SQLite checkpointer
+(`var/agent_checkpoints.sqlite`), mock LLM by default (`LLM_PROVIDER=mock`; real providers need a key in `.env`).
+Try it from `http://localhost:8000/docs`: Authorize (login first), then
+`POST /api/claims/DEMO-CLM-011549/investigate` -> `GET /api/runs/{run_id}/stream` (closes when it waits for you) ->
+`POST /api/runs/{run_id}/decision` `{"decision":"approve","comment":"..."}` -> `GET /api/runs/{run_id}`.
+`POST /api/claims/live/replay` runs the next of the 24 live arrivals. Real providers have not been run (no keys here).
 
 ## Measured metrics (seed 42, reproducible: two runs gave identical metrics.json)
 
