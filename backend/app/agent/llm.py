@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel
 
 from ..config import Settings, get_settings
-from .schemas import DocExtraction, ExtractedField, Verdict
+from .schemas import ClaimSummary, DocExtraction, ExtractedField, Verdict
 
 log = logging.getLogger("fraud.agent.llm")
 
@@ -109,6 +109,17 @@ class MockLLM(BaseLLM):
             return self._doc_extract(context), self._usage()
         if task == "investigate":
             return self._investigate(context), self._usage()
+        if (
+            task == "claim_summary"
+        ):  # the facts and checks were computed from the claim state; the mock just words them
+            return (
+                ClaimSummary(
+                    headline=context["headline"],
+                    why_flagged=context["facts"][:6],
+                    check_next=context["checks"][:6],
+                ),
+                self._usage(),
+            )
         raise ValueError(f"mock has no handler for task {task}")
 
     def _text(self, task, system, user, context):

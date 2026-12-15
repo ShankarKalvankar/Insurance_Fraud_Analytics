@@ -172,48 +172,85 @@ def claim_core(con, claim_id: str) -> tuple[dict | None, bool]:
     )
     if c:
         return c, False
-    return _parse_live_claim(con, claim_id), True
+    live = _parse_live_claim(con, claim_id)
+    if live:
+        return live, True
+    from . import upload_service as US  # lazy: upload_service imports this module
+
+    return US.claim_core(claim_id), False
+
+
+def factors_for_frame(ref, rules, d) -> dict[str, list[dict]]:
+    """Rule factors with human-readable details for every row of a canonical frame (needs claims_in_180d, policy_region).
+    Shared by the live arrivals and by uploaded claims, so both are explained by the same code."""
+    pts = R.rule_factor_points(F.rule_inputs(d, ref), rules)
+    out = {}
+    for i, r in zip(d.index, d.itertuples(index=False), strict=True):
+        norm = ref.norms.norm_amount[r.procedure_code]
+        wl = bool(ref.hospitals.fraud_watchlist.get(r.hospital_id, False))
+        detail = {
+            "AMOUNT_VS_NORM": f"Claim {r.claim_amount:,.0f} is {r.claim_amount / norm:.2f}x the procedure norm of {norm:,.0f}",
+            "EARLY_TENURE": f"Policy age at admission: {int(r.policy_tenure_days)} days",
+            "WATCHLIST_HOSPITAL": f"{ref.hospitals.hospital_name[r.hospital_id]} is "
+            + ("on the hospital watchlist" if wl else "not on the watchlist"),
+            "CLAIM_FREQUENCY": f"{int(r.claims_in_180d)} claim(s) on this policy in the last 180 days",
+            "LATE_SUBMISSION": f"Submitted {int(r.submission_lag_days)} day(s) after discharge",
+        }
+        out[r.claim_id] = [
+            {"claim_id": r.claim_id, "factor": k, "detail": detail[k], "points": int(pts.loc[i, k])}
+            for k in R.FACTORS
+        ]
+    return out
 
 
 def _factors_for_live(con, claim_id: str) -> list[dict]:
-    ref, rules = F.Reference(con), R.load_rules(con)
     f = F.live_arrivals(con)
-    d = f[f.claim_id == claim_id]
-    pts = R.rule_factor_points(F.rule_inputs(d, ref), rules).iloc[0]
-    r = d.iloc[0]
-    norm = ref.norms.norm_amount[r.procedure_code]
-    wl = bool(ref.hospitals.fraud_watchlist.get(r.hospital_id, False))
-    detail = {
-        "AMOUNT_VS_NORM": f"Claim {r.claim_amount:,.0f} is {r.claim_amount / norm:.2f}x the procedure norm of {norm:,.0f}",
-        "EARLY_TENURE": f"Policy age at admission: {int(r.policy_tenure_days)} days",
-        "WATCHLIST_HOSPITAL": f"{ref.hospitals.hospital_name[r.hospital_id]} is "
-        + ("on the hospital watchlist" if wl else "not on the watchlist"),
-        "CLAIM_FREQUENCY": f"{int(r.claims_in_180d)} claim(s) on this policy in the last 180 days",
-        "LATE_SUBMISSION": f"Submitted {int(r.submission_lag_days)} day(s) after discharge",
-    }
-    return [
-        {"claim_id": claim_id, "factor": k, "detail": detail[k], "points": int(pts[k])} for k in R.FACTORS
-    ]
+    return factors_for_frame(F.Reference(con), R.load_rules(con), f[f.claim_id == claim_id])[claim_id]
+
+
+def severity_for_frame(ref, d) -> dict[str, dict]:
+    """Expected amount (and its 10th-90th percentile range) from the severity model, with claimed / expected."""
+    d = d.copy()
+    d["hospital_tier"] = d.hospital_id.map(ref.hospitals.hospital_tier)
+    est = F.severity_estimate(d, ref, d.policy_region)
+    sig = ref.sev[("sigma", "")]
+    rnd = lambda v: round(v / 100) * 100
+    out = {}
+    for cid, e, amt in zip(d.claim_id, est, d.claim_amount, strict=True):
+        c = float(e) / ref.sev[("smearing", "")]
+        out[cid] = {
+            "severity_estimate": rnd(float(e)),
+            "severity_low_p10": rnd(c * math.exp(-1.2816 * sig)),
+            "severity_high_p90": rnd(c * math.exp(1.2816 * sig)),
+            "actual_vs_estimate": round(float(amt) / rnd(float(e)), 2),
+        }
+    return out
 
 
 def _severity_live(con, claim_id: str, amount: float) -> dict:
-    ref = F.Reference(con)
     f = F.live_arrivals(con)
-    d = f[f.claim_id == claim_id].copy()
-    d["hospital_tier"] = d.hospital_id.map(ref.hospitals.hospital_tier)
-    est = float(F.severity_estimate(d, ref, d.policy_region).iloc[0])
-    c = est / ref.sev[("smearing", "")]
-    sig = ref.sev[("sigma", "")]
-    rnd = lambda v: round(v / 100) * 100
-    return {
-        "severity_estimate": rnd(est),
-        "severity_low_p10": rnd(c * math.exp(-1.2816 * sig)),
-        "severity_high_p90": rnd(c * math.exp(1.2816 * sig)),
-        "actual_vs_estimate": round(amount / rnd(est), 2),
-    }
+    return severity_for_frame(F.Reference(con), f[f.claim_id == claim_id])[claim_id]
+
+
+def hybrid_and_band(
+    eff: dict, ml_percentile: float | None, rule_score: float | None
+) -> tuple[float | None, str | None]:
+    """Hybrid score and risk band from the CURRENT settings (same formula as the warehouse claims)."""
+    if ml_percentile is None or rule_score is None:
+        return None, None
+    w = eff["hybrid_ml_weight"]
+    hyb = w * ml_percentile + (1 - w) * rule_score
+    band = (
+        "High" if hyb >= eff["risk_high_hybrid"] else "Medium" if hyb >= eff["risk_medium_hybrid"] else "Low"
+    )
+    return hyb, band
 
 
 def get_claim_detail(con, eff: dict, claim_id: str) -> dict | None:
+    from . import upload_service as US
+
+    if up := US.get_claim(claim_id):
+        return US.claim_detail(con, eff, up)
     core, is_live = claim_core(con, claim_id)
     if not core:
         return None
@@ -322,6 +359,10 @@ def get_claim_detail(con, eff: dict, claim_id: str) -> dict | None:
 
 
 def get_events(con, claim_id: str) -> list[dict] | None:
+    from . import upload_service as US
+
+    if US.get_claim(claim_id):
+        return US.events_for(claim_id)
     if one(con, "select 1 as x from silver.claims where claim_id = ?", [claim_id]):
         return rows(
             con,

@@ -25,5 +25,17 @@ This is a prototype built on **synthetic data**. It is not hardened for producti
   checked).
 - `Data/csv/answer_key` is evaluation-only and is read by `backend/app/ml/evaluate.py` alone (tested).
 
+## Uploads
+- Only analysts who are signed in can upload. Accepted types are `.csv`, `.xlsx`, `.pdf`, `.png`, `.jpg`, decided from the file's
+  content (magic bytes) and not only its name; limits are 5 MB per spreadsheet, 10 MB per document, 5,000 rows and 5 documents
+  per claim, enforced while the body streams in. Damaged, macro-enabled or zip-bomb workbooks, password-protected or oversized
+  PDFs and undecodable images are refused.
+- Files are stored under `var/uploads/<upload id>/` with random names; the path is rebuilt from the database and must stay
+  inside that folder. Nothing in a file is executed. XLSX formula cells are refused; every CSV export neutralises cells that
+  start with `=`, `+`, `-` or `@`.
+- Text from files and OCR is untrusted: fenced in `<document_data>` before it reaches a model, never used as an instruction, and
+  the mock LLM ignores it. Uploaded claims are stored only in the app-state SQLite, never in the warehouse or the answer key.
+- Do not upload real claims or real documents: with a non-mock provider the page images and field text are sent to that provider.
+
 ## Reporting
 Open an issue or contact the repository owner. There is no bug bounty.

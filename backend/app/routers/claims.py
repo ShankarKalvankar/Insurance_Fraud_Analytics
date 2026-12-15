@@ -8,6 +8,7 @@ from ..schemas import Page
 from ..services import claims_service as cs
 from ..services import docs_service as ds
 from ..services import settings_service as st
+from ..services import summary_service as ss
 
 router = APIRouter(tags=["claims"], dependencies=[Depends(current_user)])
 
@@ -60,6 +61,15 @@ def claim_detail(claim_id: str, con=Depends(get_duck), session=Depends(get_sessi
     return d
 
 
+@router.get("/claims/{claim_id}/summary")
+def claim_summary(claim_id: str, con=Depends(get_duck), session=Depends(get_session)):
+    """Plain-language summary (why flagged, what to check next) for any claim; written by the configured LLM (mock by default)."""
+    d = cs.get_claim_detail(con, st.effective(session), claim_id)
+    if not d:
+        raise HTTPException(404, "Claim not found")
+    return ss.summarize(d, ds.get_documents(con, claim_id))
+
+
 @router.get("/claims/{claim_id}/events")
 def claim_events(claim_id: str, con=Depends(get_duck)):
     ev = cs.get_events(con, claim_id)
@@ -82,4 +92,8 @@ def document_file(document_id: str, con=Depends(get_duck)):
     if not r:
         raise HTTPException(404, "Document not found")
     path, mime = r
-    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
+    return FileResponse(
+        path,
+        media_type=mime,
+        headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
+    )

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api'
 import { activeFilterCount, apiQuery, parseFilters, toSearchParams, type ClaimFilters } from '../lib/claimFilters'
 import { num, rupees, shortDate } from '../lib/format'
 import type { ClaimRow, Overview, Page } from '../lib/types'
 import { Empty, ErrorBox, RiskBadge } from '../components/ui'
+import ClaimPanel from '../components/ClaimPanel'
 
 const PAGE_SIZE = 200
 const ROW_H = 40
@@ -36,7 +37,7 @@ const MIN_W = `calc(${COLS.map((c) => c.width).join(' + ')} + 2rem)`
 export default function Claims() {
   const [params, setParams] = useSearchParams()
   const f = useMemo(() => parseFilters(params), [params])
-  const nav = useNavigate()
+  const [panel, setPanel] = useState<string | null>(null) // the claim open in the right-side panel
   const scrollRef = useRef<HTMLDivElement>(null)
 
   const update = (patch: Partial<ClaimFilters>) => setParams(toSearchParams({ ...f, ...patch }), { replace: true })
@@ -97,9 +98,10 @@ export default function Claims() {
                 const r = rowAt(it.index)
                 return (
                   <div key={it.key} role="row" aria-rowindex={it.index + 1} tabIndex={r ? 0 : -1}
-                    onClick={() => r && nav(`/claims/${r.claim_id}`)}
-                    onKeyDown={(e) => r && e.key === 'Enter' && nav(`/claims/${r.claim_id}`)}
-                    className={`absolute left-0 grid w-full items-center gap-x-2 border-b border-slate-100 px-4 text-sm ${r ? 'cursor-pointer hover:bg-sky-50 focus:bg-sky-50 focus:outline-none' : ''}`}
+                    aria-selected={!!r && panel === r.claim_id}
+                    onClick={() => r && setPanel(r.claim_id)}
+                    onKeyDown={(e) => { if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setPanel(r.claim_id) } }}
+                    className={`absolute left-0 grid w-full items-center gap-x-2 border-b border-slate-100 px-4 text-sm ${r ? 'cursor-pointer hover:bg-sky-50 focus:bg-sky-50 focus:outline-none' : ''} ${r && panel === r.claim_id ? 'bg-sky-50' : ''}`}
                     style={{ height: ROW_H, transform: `translateY(${it.start}px)`, gridTemplateColumns: GRID }}>
                     {r ? COLS.map((c) => <div key={c.key} role="cell" className={`truncate ${c.right ? 'text-right tabular-nums' : ''}`}>{c.cell(r)}</div>)
                        : <div className="col-span-full h-3 animate-pulse rounded bg-slate-100" />}
@@ -110,7 +112,8 @@ export default function Claims() {
           </div>
         </div>
       </div>
-      <p className="text-xs text-slate-500">⚑ = hospital on the fraud watchlist. Only health claims are scored; Motor and Fire show “Not scored”. Press Enter on a focused row to open it.</p>
+      <p className="text-xs text-slate-500">⚑ = hospital on the fraud watchlist. Only health claims are scored; Motor and Fire show “Not scored”. Click a row, or press Enter on it, to open the claim in a side panel (Esc closes it).</p>
+      {panel && <ClaimPanel claimId={panel} onClose={() => setPanel(null)} />}
     </div>
   )
 }

@@ -80,6 +80,10 @@ def _file_hash(path: Path) -> str | None:
 
 
 def get_documents(con, claim_id: str) -> dict | None:
+    from . import upload_service as US  # lazy: upload_service imports this module
+
+    if US.get_claim(claim_id):
+        return US.documents_response(claim_id)
     claim, is_live = claim_core(con, claim_id)
     if not claim:
         return None
@@ -155,6 +159,10 @@ def get_documents(con, claim_id: str) -> dict | None:
 
 def resolve_file(con, document_id: str) -> tuple[Path, str] | None:
     """Return (absolute path, mime) for a document id, or None. The path must stay inside Data/demo_docs (no traversal)."""
+    if document_id.startswith("UDOC-"):
+        from . import upload_service as US
+
+        return US.resolve_file(document_id)
     r = one(
         con, "select file_path, mime_type from silver.claim_documents where document_id = ?", [document_id]
     ) or one(

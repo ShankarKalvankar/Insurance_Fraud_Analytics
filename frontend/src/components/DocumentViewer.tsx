@@ -57,10 +57,14 @@ export default function DocumentViewer({ data }: { data: DocsResponse }) {
   const { summary, mismatches } = data
 
   if (!docs.length) return <p className="text-sm text-slate-500">No documents were uploaded for this claim.</p>
+  const unchecked = doc.check_status === 'not_checked_mock'
   return (
     <div className="space-y-3">
+      {data.notice && (
+        <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">⚠ {data.notice}</p>
+      )}
       <div className="flex flex-wrap gap-2 text-xs">
-        <span className="rounded bg-slate-100 px-2 py-1">{summary.documents} documents, {summary.fields} OCR fields</span>
+        <span className="rounded bg-slate-100 px-2 py-1">{summary.documents} documents, {summary.fields} {data.not_checked ? 'fields read (none: not checked)' : 'OCR fields'}</span>
         <span className={`rounded px-2 py-1 ${summary.mismatches ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'}`}>{summary.mismatches} mismatch{summary.mismatches === 1 ? '' : 'es'}</span>
         <span className={`rounded px-2 py-1 ${summary.uncertain ? 'bg-amber-100 text-amber-800' : 'bg-slate-100'}`}>{summary.uncertain} low confidence</span>
         {summary.duplicates > 0 && <span className="rounded bg-red-100 px-2 py-1 text-red-800">{summary.duplicates} duplicate file(s)</span>}
@@ -98,7 +102,11 @@ export default function DocumentViewer({ data }: { data: DocsResponse }) {
             <thead><tr className="text-left text-xs uppercase text-slate-500"><th className="pl-2 pr-3">Field</th><th className="pr-3">OCR value</th><th className="pr-3">Conf.</th><th>Check against claim</th></tr></thead>
             <tbody>{doc.fields.map((f) => <FieldRow key={f.field_name} f={f} />)}</tbody>
           </table>
-          {doc.fields.length === 0 && <p className="text-sm text-slate-500">No OCR fields for this document.</p>}
+          {doc.fields.length === 0 && (
+            <p className="text-sm text-slate-500">
+              {unchecked ? 'Not checked (mock provider): this file was not read.' : doc.check_status === 'failed' ? (doc.note ?? 'The automatic check failed; read this document by hand.') : 'No OCR fields for this document.'}
+            </p>
+          )}
         </div>
       </div>
     </div>

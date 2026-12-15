@@ -43,6 +43,9 @@ repro:            ## retrain twice with the fixed seed and compare every metric 
 bench:            ## API latency over real HTTP (needs `make api` running)
 	$(PY) backend/scripts/bench_http.py
 
+sample:           ## rebuild samples/upload_sample_*.csv from the live arrivals
+	$(PY) backend/scripts/make_upload_sample.py
+
 gap:              ## why validation PR-AUC moves more than holdout PR-AUC (uses the saved model)
 	$(PY) backend/scripts/explain_val_holdout_gap.py
 
@@ -52,4 +55,4 @@ llm-check:        ## one investigation with the provider set in .env, next to th
 metrics:          ## print the metrics tables from metrics.json
 	$(PY) backend/scripts/show_metrics.py
 
-.PHONY: readme-metrics setup data train score api dev ui test lint metrics repro bench gap llm-check
+.PHONY: sample readme-metrics setup data train score api dev ui test lint metrics repro bench gap llm-check

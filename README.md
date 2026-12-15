@@ -38,8 +38,8 @@ The agent graph: `score -> (cleared? stop) -> enrich -> doc_check -> investigate
 ```
 backend/app/{ml,agent,routers,services}   scoring, agent, API
 backend/scripts                           ingest, train, score, metrics, checks (repro, bench, gap analysis, real-LLM check)
-backend/tests                             107 tests (pytest)
-frontend/src                              pages, components, tests (vitest)
+backend/tests                             154 tests (pytest)
+frontend/src                              pages, components, 60 tests (vitest)
 Data/ (input, never written)   var/ (generated, git-ignored)   .env (secrets, git-ignored)
 ```
 
@@ -87,6 +87,30 @@ DEMO-CLM-011549 is one of the 24 live arrivals: a ₹8,50,200 cardiac claim at a
 7. **4:30 Model monitor.** Metrics for main vs baseline vs rules, PR/ROC curves, the weight grid, and the threshold slider (flagged / precision / recall live). Toggle dark mode.
 
 Resilience: stop and restart the API while the run is paused; the run is still waiting and the decision resumes it. A run killed mid-flight comes back as *Failed* and the Live page offers the claim again.
+
+## Uploading claims
+
+The **Upload** page (top bar) scores claims that are not in the warehouse, with the same feature pipeline, the same main model (XGBoost on extended features) and the same rules, and explains them like any other claim. Nothing is retrained.
+
+- **Batch:** a CSV or XLSX (up to 5 MB and 5,000 rows). Download the *Template*, or try the *Sample file* (7 claims built from live arrivals, new ids, dates moved 30 days forward) and the *Sample with mistakes* (6 deliberate errors). Every bad row is reported as *row, column, reason* (row 1 is the header); the valid rows are accepted and saved. **Download the rejected rows** gives you just the failed rows with their reasons: fix them and upload that file again.
+- **Single claim:** the same fields as a form, plus up to 5 documents (PDF, PNG, JPG, 10 MB each: itemized bill, discharge summary, diagnostic report). Documents can also be added later from the side panel.
+- **Status:** Uploaded, Validated, Scored, Investigated, Decision, with counts, and a history of past uploads (accepted, rejected, High/Medium/Low, limited data). Results can be downloaded as CSV.
+- **Storage:** uploads live only in the app's SQLite (`uploads`, `uploaded_claims`, `uploaded_documents`) and in `var/uploads/<upload id>/<random name>`. They are **never written to the warehouse or the answer key**, and they do not appear in the Claims queue (the Upload page is where they live; their detail opens from there and `/claims/<id>` works for them).
+- **Same pipeline.** Scoring an uploaded copy of a warehouse claim gives exactly the same ML probability, rule score and SHAP reasons (a test uploads 150 copies and compares them to the stored scores; difference 0.0). History features look at the warehouse, the live feed and **earlier uploads**: prior claims in 180 days, *same policy and procedure within 14 days*, and the high-risk-doctor group. So an upload that repeats an existing claim is, correctly, flagged as a duplicate of it.
+- **Unknown policy = "limited data".** If the policy is not in the warehouse nothing is guessed silently. Policy age, patient age and sum insured use the **median of the 30,000 training claims** (1,727 days, 51 years, 500,000) unless you give `policy_start_date`, `claimant_dob` and `sum_insured` in the row; the claim stays marked *limited data* (it has no claim history) with the reasons listed. A missing or unrecognised doctor is marked the same way (the ring-doctor feature is 0). For a known policy the warehouse values win over what you typed.
+- **Explanations:** SHAP reasons, rule factors, expected amount range vs claimed (severity model), and a short summary with **Why flagged** and **What to check next**. The facts and checks are computed from the claim state; the LLM (mock by default) only words them. The summary is created when a claim is first opened and cached.
+- **Investigate:** the same LangGraph agent, with the same approval floor (High always waits for a person), audit rows, and read-only tools that also see earlier uploads.
+- **Side panel:** click a row in the upload results or the Claims queue (or press Enter on it): band (shape and text), scores, summary, rule and SHAP factors, documents with mismatches, timeline, and Investigate / Approve / Reject / Override (a comment is required). Esc closes it; the *Open the full claim page* link is inside.
+
+**Try it:** `make dev`, sign in, **Upload** → click **Sample file** (it downloads `upload_sample_claims.csv`) → choose that file → **Upload and score** (about a second) → click a ▲ High row (UPL-SAMPLE-002) → read the summary → **Investigate** → wait for *Waiting for your decision* → write a comment → **Approve**. Then upload *Sample with mistakes*, download the rejected rows, fix them and upload again.
+
+**Safety limits:** only `.csv`, `.xlsx`, `.pdf`, `.png`, `.jpg` (checked by file content, not just the extension; a renamed executable, image-as-CSV, damaged or macro workbook is refused); 5 MB per spreadsheet, 10 MB per document, 5,000 rows, 5 documents per claim (the request body is counted while it streams, so a huge upload is cut off early); files are stored under random server-side names and served only by id from the database, never by path; nothing in a file is executed; XLSX formula cells are refused and every export neutralises cells starting with `=`, `+`, `-` or `@`; text from files and OCR is untrusted and fenced before it reaches a prompt.
+
+### Reading uploaded documents (a limit you should know)
+
+- **With `LLM_PROVIDER=mock` (the default) uploaded documents are NOT read.** They are stored and shown, marked *"Documents uploaded, not checked (mock provider)"* in the panel, in the summary and in the agent trace. (The warehouse demo documents have stored OCR, so the mock can still compare those; uploads have none, and the mock never looks at images.)
+- **To read them for real:** put a key in `.env` (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) or run Ollama with a vision model, set `LLM_PROVIDER=anthropic|openai|ollama` (and `LLM_MODEL` if you want another vision-capable model), and restart the API. New uploads are then checked in the background (patient name, dates, bill total vs the claimed amount; low-confidence reads show as *uncertain*, never as mismatches). Documents uploaded earlier are checked when you press **Investigate**. Run `make llm-check` first for a one-claim trial. This real path is tested with a stand-in vision model only: no real provider has been run yet.
+- **Tesseract as a fallback?** Not a light option on this server: Tesseract is a system program (`apt install tesseract-ocr`, needs root) and `pytesseract` is only a wrapper; there is no sudo here. A pure-pip alternative is RapidOCR on the `onnxruntime` that is already installed (about 15 MB of models), but plain OCR gives text, not fields, so the bill total, name and dates would have to be found with patterns, which is less reliable than the vision model. Nothing was installed; say so if you want it.
 
 ## Measured metrics
 
@@ -188,7 +212,8 @@ Risk bands today (warehouse, 9,347 health claims): **High 580, Medium 420, Low 8
 - **Synthetic data, 192 frauds.** One holdout with 192 frauds: differences of a few points are within noise (see the bootstrap above). Nothing here predicts real-world performance.
 - **Weak signal.** Base features barely beat the rules; the gain comes from two engineered features that may be artefacts of how the data was generated (the duplicate-claim flag is much less pure on the holdout than on the history).
 - **Different history tables.** The main and baseline models train on different history tables (30k vs 33k rows), so validation metrics are not like-for-like; use the holdout.
-- **Mock OCR / mock vision.** The mock LLM "reads" documents by returning the stored OCR; it never looks at the images. The document viewer shows stored OCR fields.
+- **Mock OCR / mock vision.** The mock LLM "reads" warehouse documents by returning the stored OCR; it never looks at the images. **Uploaded documents are not read at all with the mock** (they are marked not checked); a real vision provider is needed, and has not been run yet.
+- **Uploads:** an uploaded claim is scored once, when it is validated; the band follows the current thresholds, the scores do not change. Claims on a policy that is not in the warehouse are scored with defaults (marked *limited data*) and have no claim history. Uploads are not in the Claims queue or the overview counts. Dates must be `YYYY-MM-DD`; there is no future-date check.
 - **Real LLM providers are untested here.** No key was available when this was built; the real-provider code path is covered by stand-in model tests and a ready-to-run script (`make llm-check`), but no real investigation has been recorded. Prompt-injection resistance of a real model is unmeasured.
 - **Cut-offs are cost-based on assumed costs** (placeholders). The 60% Medium recall target is a choice.
 - **Single analyst, no roles.** One login from `.env`; fine for a demo, not for production.

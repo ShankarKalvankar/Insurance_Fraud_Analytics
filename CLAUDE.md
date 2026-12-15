@@ -24,5 +24,6 @@
     make readme-metrics  # refresh the metrics block in README.md
     make repro      # retrain twice, compare every metric
     make bench      # API latency over HTTP (API must be running)
+    make sample     # rebuild the two sample upload files from the live arrivals
     make gap        # why validation PR-AUC moves more than holdout
     make llm-check  # one investigation with the provider in .env vs mock

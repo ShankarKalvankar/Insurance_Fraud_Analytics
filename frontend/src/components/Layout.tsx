@@ -18,6 +18,7 @@ export default function Layout() {
           <nav className="ml-4 flex flex-wrap gap-1">
             <NavLink to="/" end className={link}>Overview</NavLink>
             <NavLink to="/claims" className={link}>Claims</NavLink>
+            <NavLink to="/upload" className={link}>Upload</NavLink>
             <NavLink to="/live" className={link}>Live claims</NavLink>
             <NavLink to="/runs" className={link}>Agent runs</NavLink>
             <NavLink to="/alerts" className={link}>Alerts</NavLink>

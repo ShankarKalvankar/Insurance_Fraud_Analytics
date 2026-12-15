@@ -33,7 +33,11 @@ export default function AgentPanel({ claimId }: { claimId: string }) {
     }
   }
 
-  const refresh = () => void qc.invalidateQueries({ queryKey: ['claim-runs', claimId] })
+  // a run changed: refresh what depends on it (timeline, upload counts and status columns)
+  const refresh = () => {
+    for (const k of ['claim-runs', 'claim-events', 'claim-summary']) void qc.invalidateQueries({ queryKey: [k, claimId] })
+    for (const k of ['uploads', 'upload-claims']) void qc.invalidateQueries({ queryKey: [k] })
+  }
 
   return (
     <Card

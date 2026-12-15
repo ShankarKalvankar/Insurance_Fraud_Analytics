@@ -5,9 +5,11 @@ export const setToken = (t: string | null) => (t ? localStorage.setItem(TOKEN_KE
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  body?: unknown
+  constructor(status: number, message: string, body?: unknown) {
     super(message)
     this.status = status
+    this.body = body
   }
 }
 
@@ -30,7 +32,8 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   const headers = new Headers(init.headers)
   const token = getToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
-  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  // a FormData body needs the browser's own multipart Content-Type (with the boundary), so only JSON gets a header here
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   let res: Response
   try {
     res = await fetch(`/api${path}`, { ...init, headers })
@@ -40,11 +43,13 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   if (res.status === 401 && path !== '/auth/login') handleUnauthorized()
   if (!res.ok) {
     let msg = res.statusText
+    let parsed: unknown
     try {
       const body = await res.json()
+      parsed = body
       msg = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail ?? body)
     } catch { /* not JSON */ }
-    throw new ApiError(res.status, msg)
+    throw new ApiError(res.status, msg, parsed)
   }
   return res
 }
@@ -64,4 +69,16 @@ export function qs(params: Record<string, string | number | boolean | null | und
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') u.set(k, String(v))
   const s = u.toString()
   return s ? `?${s}` : ''
+}
+
+/** Download a file the API serves behind the login (template, sample, results): fetch with the token, then save the blob. */
+export async function downloadFile(path: string, filename: string): Promise<void> {
+  const url = await fetchBlobUrl(path)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }

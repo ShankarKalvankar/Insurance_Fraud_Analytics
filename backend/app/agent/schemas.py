@@ -39,3 +39,11 @@ class HumanDecision(BaseModel):
     comment: str = Field(min_length=3, max_length=2000)
     override_action: Literal["clear", "request_documents", "hold", "refer_to_siu"] | None = None
     user: str = "analyst"
+
+
+class ClaimSummary(BaseModel):
+    """Short plain-language note for an analyst, written from the claim state only."""
+
+    headline: str = Field(min_length=1, max_length=500)
+    why_flagged: list[str] = Field(max_length=6)
+    check_next: list[str] = Field(min_length=1, max_length=6)

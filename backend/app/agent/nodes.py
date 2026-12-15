@@ -68,6 +68,10 @@ def evidence_catalog(state: AgentState) -> dict[str, str]:
         cat[f"doc:{u['document_id']}:{u['field_name']}"] = f"{u['doc_type']}: {u.get('note') or 'uncertain'}"
     if df.get("skipped"):
         cat["doc:none"] = "No documents were uploaded for this claim"
+    if df.get("not_checked"):
+        cat["doc:not_checked"] = (
+            f"{df['summary']['documents']} document(s) uploaded but not checked (mock provider)"
+        )
     return cat
 
 
@@ -134,7 +138,11 @@ class Nodes:
         upd = {
             "claim": jsonable(
                 {k: d[k] for k in ("claim", "policy", "customer", "hospital", "procedure_norm")}
-                | {"core": d["claim"], "is_live_arrival": d["is_live_arrival"]}
+                | {
+                    "core": d["claim"],
+                    "is_live_arrival": d["is_live_arrival"],
+                    "is_upload": d.get("is_upload", False),
+                }
             ),
             "rule_score": sc.get("rule_score"),
             "ml_score": sc.get("ml_prob"),
@@ -206,8 +214,96 @@ class Nodes:
         }
 
     # 4 ------------------------------------------------------------------------------- doc_check
+    def _doc_check_upload(self, state: AgentState, t0: str) -> dict:
+        """Documents of an uploaded claim. With the mock provider nothing is read: they are reported as not checked."""
+        from ..services import upload_service as US
+
+        claim_id = state["claim_id"]
+        if getattr(self.llm, "name", "") != "mock":
+            US.run_document_checks(claim_id, llm=self.llm)  # re-uses results that are already stored
+        docs = US.documents_response(claim_id) or {"documents": [], "mismatches": []}
+        if not docs["documents"]:
+            findings = {
+                "documents": [],
+                "mismatches": [],
+                "uncertain": [],
+                "skipped": True,
+                "summary": {"documents": 0},
+            }
+            return {
+                "doc_findings": findings,
+                "trace": [
+                    step_record("doc_check", t0, "skipped", "No documents for this claim: step skipped")
+                ],
+            }
+        n = len(docs["documents"])
+        uncertain = [
+            {"document_id": d["document_id"], "doc_type": d["doc_type"], **f}
+            for d in docs["documents"]
+            for f in d["fields"]
+            if f["status"] == "uncertain"
+        ]
+        out_docs = [
+            {
+                k: d.get(k)
+                for k in (
+                    "document_id",
+                    "doc_type",
+                    "file_name",
+                    "duplicate_of",
+                    "note",
+                    "fields",
+                    "check_status",
+                )
+            }
+            for d in docs["documents"]
+        ]
+        if docs["not_checked"]:
+            findings = {
+                "documents": out_docs,
+                "mismatches": [],
+                "uncertain": [],
+                "skipped": False,
+                "not_checked": True,
+                "summary": {"documents": n, "not_checked": n},
+            }
+            msg = f"{n} document(s) uploaded, not checked (mock provider): files were not read"
+            return {
+                "doc_findings": jsonable(findings),
+                "trace": [step_record("doc_check", t0, "skipped", msg)],
+            }
+        failed = [d["document_id"] for d in docs["documents"] if d["check_status"] == "failed"]
+        findings = jsonable(
+            {
+                "documents": out_docs,
+                "mismatches": docs["mismatches"],
+                "uncertain": uncertain,
+                "skipped": False,
+                "summary": {
+                    "documents": n,
+                    "mismatches": len(docs["mismatches"]),
+                    "uncertain": len(uncertain),
+                },
+            }
+        )
+        high = sum(m.get("severity") == "high" for m in docs["mismatches"])
+        msg = f"{n} documents read by the vision model, {len(docs['mismatches'])} mismatch(es) ({high} high), {len(uncertain)} uncertain"
+        return {
+            "doc_findings": findings,
+            "trace": [
+                step_record(
+                    "doc_check",
+                    t0,
+                    "failed" if failed else "ok",
+                    msg + (f"; check failed for {failed}" if failed else ""),
+                )
+            ],
+        }
+
     def doc_check(self, state: AgentState) -> dict:
         t0 = now_iso()
+        if state["claim"].get("is_upload"):
+            return self._doc_check_upload(state, t0)
         claim_id, core = state["claim_id"], state["claim"]["core"]
         con = duck()
         try:
@@ -423,7 +519,15 @@ class Nodes:
         cat = evidence_catalog(state)
         doc_lines = [m.get("note") or f"{m['field_name']} mismatch" for m in df.get("mismatches", [])] + [
             f"Low confidence: {u['field_name']} in {u['doc_type']}" for u in df.get("uncertain", [])
-        ] or (["No documents uploaded."] if df.get("skipped") else ["All document fields match the claim."])
+        ] or (
+            ["No documents uploaded."]
+            if df.get("skipped")
+            else (
+                ["Documents uploaded, not checked (mock provider)."]
+                if df.get("not_checked")
+                else ["All document fields match the claim."]
+            )
+        )
         ctx = {
             "claim_id": state["claim_id"],
             "risk_band": state.get("risk_band"),

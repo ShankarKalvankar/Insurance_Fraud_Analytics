@@ -29,13 +29,20 @@ export function sseRes(chunks: string[], close = true) {
 export const sse = (event: string, data: unknown, id?: number) =>
   `${id ? `id: ${id}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 
+/** JSON bodies are parsed; FormData (uploads) is passed through so a test can read its fields and files. */
+function parseBody(b: BodyInit | null | undefined): unknown {
+  if (b == null) return undefined
+  if (typeof b !== 'string') return b
+  try { return JSON.parse(b) } catch { return b }
+}
+
 /** Route-based fetch mock. Later routes win; every call is recorded in `calls`. */
 export function mockFetch(routes: [string, RegExp, Handler][]) {
   const calls: Call[] = []
   const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const method = (init?.method ?? 'GET').toUpperCase()
-    const call: Call = { method, url, init, body: init?.body ? JSON.parse(String(init.body)) : undefined }
+    const call: Call = { method, url, init, body: parseBody(init?.body) }
     calls.push(call)
     for (const [m, re, h] of [...routes].reverse()) {
       if (m === method && re.test(url)) {

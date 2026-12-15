@@ -34,10 +34,19 @@ export default function ClaimDetail() {
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-xl font-semibold">{claimId}</h1>
         <RiskBadge band={scores?.risk_band} />
+        {d.data.is_upload && <span className="rounded bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">Uploaded claim ({d.data.upload?.upload_id})</span>}
+        {d.data.upload?.limited_data && <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">⚠ Limited data</span>}
         {d.data.is_live_arrival && <span className="rounded bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800">Live arrival, not yet in the warehouse</span>}
         <span className="rounded bg-slate-100 px-2 py-0.5 text-xs">{s(claim.claim_status)}</span>
         {scores?.flagged && <span className="text-sm text-red-700">Flagged for review</span>}
       </div>
+
+      {d.data.upload?.limited_data && (
+        <div role="note" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <p className="font-medium">⚠ Limited data: some inputs were not available, so documented defaults were used for this score.</p>
+          <ul className="ml-4 mt-1 list-disc text-xs">{d.data.upload.limited_reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+        </div>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card title="Claim">

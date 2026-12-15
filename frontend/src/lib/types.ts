@@ -74,6 +74,8 @@ export interface ClaimDetail {
   severity: { severity_estimate: number; severity_low_p10: number; severity_high_p90: number; actual_vs_estimate: number } | null
   cohort: { cohort_size: number; cohort_p25: number; cohort_median: number; cohort_p75: number; percentile_in_cohort: number } | null
   alerts: { alert_id: string; rule_id: string; severity: string; message: string; triggered_at: string; acknowledged: boolean }[]
+  is_upload?: boolean
+  upload?: { upload_id: string; row_number: number | null; file_name: string | null; limited_data: boolean; limited_reasons: string[]; scored: boolean }
 }
 
 export interface ClaimEvent { event_id: string; status: string; event_ts: string; approved_amount: number | null; source_system: string }
@@ -99,12 +101,17 @@ export interface ClaimDocument {
   file_exists: boolean
   duplicate_of: string | null
   fields: DocField[]
+  check_status?: 'pending' | 'not_checked_mock' | 'checked' | 'failed'
+  checked_with?: string | null
+  note?: string | null
 }
 export interface DocsResponse {
   claim_id: string
   documents: ClaimDocument[]
   mismatches: { document_id: string; doc_type: string; field_name: string; value: string; expected: string | number; severity: string; note: string }[]
   summary: { documents: number; fields: number; mismatches: number; uncertain: number; duplicates: number }
+  notice?: string | null
+  not_checked?: boolean
 }
 
 export interface ModelMetrics {
@@ -248,4 +255,69 @@ export interface Sweep {
   medium: number
   ml_weight: number
   points: SweepPoint[]
+}
+
+
+// ---------------------------------------------------------------- uploads (Phase 8)
+export interface UploadError { row: number; column: string; reason: string }
+export interface UploadInfo {
+  upload_id: string
+  kind: 'batch' | 'single'
+  file_name: string | null
+  status: 'uploaded' | 'validated' | 'scored' | 'failed'
+  stage: 'Uploaded' | 'Validated' | 'Scored' | 'Investigated' | 'Decision' | 'Failed'
+  detail: string | null
+  created_at: string
+  created_by: string
+  rows_total: number
+  rows_accepted: number
+  rows_rejected: number
+  errors?: UploadError[]
+  errors_total: number
+  scored: number
+  limited_data: number
+  high: number
+  medium: number
+  low: number
+  investigated: number
+  decided: number
+  progress: { uploaded: boolean; validated: boolean; scored: boolean; investigated: number; decided: number; total: number }
+  claim_id?: string
+}
+export interface UploadedRow {
+  claim_id: string
+  upload_id: string
+  row_number: number | null
+  policy_number: string
+  hospital_id: string
+  procedure_code: string
+  claim_amount: number
+  submission_date: string
+  rule_score: number | null
+  ml_prob: number | null
+  hybrid_score: number | null
+  risk_band: RiskBand | null
+  limited_data: boolean
+  status: 'Validated' | 'Scored' | 'Investigated' | 'Decision'
+  run_id: string | null
+  run_status: RunStatus | null
+}
+export interface UploadSchema {
+  columns: { name: string; required: boolean; type: string; description: string; example: string }[]
+  limits: { spreadsheet_mb: number; document_mb: number; rows: number; documents_per_claim: number }
+  document_types: string[]
+  spreadsheet_formats: string[]
+  document_formats: string[]
+  defaults_for_unknown_policy: { policy_tenure_days: number; age_years: number; sum_insured: number; source: string }
+}
+export interface ClaimSummary {
+  headline: string
+  why_flagged: string[]
+  check_next: string[]
+  expected_range: string | null
+  limited_data: string[]
+  documents: string
+  provider: string
+  note: string | null
+  generated_at: string
 }

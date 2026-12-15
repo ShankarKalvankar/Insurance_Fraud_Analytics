@@ -16,11 +16,19 @@ ALL_CLAIMS = r"""all_claims as (
          cast(regexp_replace(claimed_amount, 'Rs\.|/-|,|\s', '', 'g') as double),
          upper(left(status, 1)) || lower(substr(status, 2)), procedure_code, treating_doctor, 'live'
   from live.tpa_claims_raw
+  union all
+  select claim_id, policy_number, cast(submission_date as date), claim_amount, claim_status, procedure_code,
+         treating_doctor, 'upload' from _uploaded_v
 )"""
 
 
 def make_tools(con) -> dict:
-    """Build the six tools bound to one read-only connection. Returns {name: tool}."""
+    """Build the six tools bound to one read-only connection. Returns {name: tool}.
+    Uploaded claims (SQLite) are exposed to the SQL as a temporary in-memory view; nothing is written to the warehouse.
+    """
+    from ..services import upload_service as US
+
+    con.register("_uploaded_v", US.uploaded_frame())
 
     def _claim(claim_id: str) -> dict:
         core, _ = cs.claim_core(con, claim_id)
