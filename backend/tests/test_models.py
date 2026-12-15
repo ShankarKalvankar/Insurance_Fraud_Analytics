@@ -146,3 +146,39 @@ def test_scorer_uses_extended_features_for_live_claims(con):
     assert len(r) == 24 and r.ml_prob.between(0, 1).all()
     reasons = {x["feature"] for rs in r.shap_reasons for x in json.loads(rs)}
     assert reasons  # explanations come from the main model's features
+
+
+def test_ml_weight_is_chosen_on_validation_and_grid_is_complete():
+    m = json.loads((artifacts / "metrics.json").read_text())
+    e = m["extended_model"]
+    grid = e["weight_grid"]
+    assert sorted(float(k) for k in grid) == [0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    best = max(
+        grid,
+        key=lambda k: (
+            round(grid[k]["validation"]["pr_auc"], 6),
+            round(grid[k]["validation"]["recall_at_top5pct"], 6),
+        ),
+    )
+    assert float(best) == e["hybrid_ml_weight"] == m["settings"]["hybrid_ml_weight"]
+    import joblib
+
+    assert joblib.load(artifacts / "bundle.joblib")["hybrid_ml_weight"] == e["hybrid_ml_weight"]
+
+
+def test_medium_band_is_wide_enough_and_defined_by_a_validation_recall_target():
+    m = json.loads((artifacts / "metrics.json").read_text())
+    t = m["thresholds"]
+    assert t["hybrid"] - t["medium_hybrid"] >= 3  # not a one-point sliver
+    assert (
+        m["settings"]["medium_target_recall"] == 0.6 and "validation" in m["extended_model"]["medium_policy"]
+    )
+
+
+def test_recall_target_threshold():
+    y = np.array([1, 0, 1, 0, 1, 0, 0, 0], bool)
+    s = np.array([9, 8, 7, 6, 5, 4, 3, 2], float)
+    assert (
+        E.recall_target_threshold(y, s, 0.6) == 7.0
+    )  # 2 of 3 frauds (67%) is the first level that reaches 60%
+    assert E.recall_target_threshold(y, s, 1.0) == 5.0

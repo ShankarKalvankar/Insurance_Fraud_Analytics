@@ -11,15 +11,19 @@ from .audit_service import audit
 KEYS = {"hybrid_ml_weight": (0.0, 1.0), "risk_high_hybrid": (0.0, 100.0), "risk_medium_hybrid": (0.0, 100.0)}
 
 
-def model_thresholds() -> dict:
+def _metrics() -> dict:
     p = get_settings().artifacts_dir / "metrics.json"
-    return json.loads(p.read_text())["thresholds"] if p.exists() else {}
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
+def model_thresholds() -> dict:
+    return _metrics().get("thresholds", {})
 
 
 def defaults() -> dict:
     s = get_settings()
     return {
-        "hybrid_ml_weight": s.hybrid_ml_weight,
+        "hybrid_ml_weight": float(_metrics().get("settings", {}).get("hybrid_ml_weight", s.hybrid_ml_weight)),
         "risk_high_hybrid": float(model_thresholds().get("hybrid", 74.0)),
         "risk_medium_hybrid": float(model_thresholds().get("medium_hybrid", s.risk_medium_hybrid)),
     }

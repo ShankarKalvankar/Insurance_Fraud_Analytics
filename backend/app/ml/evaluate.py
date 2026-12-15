@@ -36,6 +36,18 @@ def f_beta_threshold(y, score, beta: float = 2.0) -> float:
     return best_t
 
 
+def recall_target_threshold(y, score, target: float) -> float:
+    """Highest threshold whose flagged set still catches at least `target` of the frauds (validation use only)."""
+    y, score = np.asarray(y, bool), np.asarray(score, float)
+    total = max(1, int(y.sum()))
+    best = float(score.min())
+    for t in np.unique(score)[::-1]:  # high to low: first one reaching the target is the highest
+        if ((score >= t) & y).sum() / total >= target:
+            best = float(t)
+            break
+    return best
+
+
 def _thin(x, y, n=150):
     if len(x) <= n:
         return [[float(a), float(b)] for a, b in zip(x, y)]

@@ -276,14 +276,14 @@ def test_settings_change_is_audited_and_validated(client):
         == 422
     )
     assert client.put("/api/settings", json={"hybrid_ml_weight": 2}).status_code == 422
-    r = client.put("/api/settings", json={"risk_high_hybrid": 90})
+    r = client.put("/api/settings", json={"risk_high_hybrid": 99})
     assert r.status_code == 200
     assert (
         client.get("/api/claims", params={"risk_band": "High"}).json()["total"] < expected_counts()[0]
     )  # stricter cut-off, fewer High
     log = client.get("/api/audit", params={"type": "setting"}).json()["items"][0]
     assert log["before"] == {"risk_high_hybrid": before["risk_high_hybrid"]} and log["after"] == {
-        "risk_high_hybrid": 90.0
+        "risk_high_hybrid": 99.0
     }
     client.put("/api/settings", json={"risk_high_hybrid": before["risk_high_hybrid"]})
     assert client.get("/api/claims", params={"risk_band": "High"}).json()["total"] == expected_counts()[0]

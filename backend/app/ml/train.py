@@ -39,7 +39,9 @@ from app.ml import rules as R
 
 SPLIT_DATE = pd.Timestamp("2025-01-01")
 ES_DATE = pd.Timestamp("2024-07-01")  # inside train: early-stopping window starts here
-HYBRID_WEIGHTS = [0.0, 0.25, 0.5, 0.7, 0.85, 1.0]
+HYBRID_WEIGHTS = [0.0, 0.25, 0.5, 0.7, 0.85, 1.0]  # baseline weight study (kept as it was)
+MEDIUM_TARGET_RECALL = 0.60  # Medium cut-off: High + Medium together catch >= 60% of validation frauds
+MAIN_WEIGHT_GRID = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0]  # main model: weight chosen on VALIDATION only
 
 
 class Calibrator:
@@ -297,7 +299,9 @@ def run_training(con=None, seed=None, quiet=False, save=True) -> dict:
         "seed": seed,
         "trained_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "settings": {
-            "hybrid_ml_weight": w,
+            "hybrid_ml_weight": ext["weight"],
+            "hybrid_ml_weight_base": w,
+            "medium_target_recall": MEDIUM_TARGET_RECALL,
             "cost_investigation": s.cost_investigation,
             "fraud_loss_fraction": s.fraud_loss_fraction,
             "calibration": s.calibration_method,
@@ -326,8 +330,11 @@ def run_training(con=None, seed=None, quiet=False, save=True) -> dict:
             "note": "trained on health_claims_history_extended (30k rows); ring doctors learned from the train period only; "
             "severity_ratio removed (label leak)",
             "ring_doctors": ext["ring"],
-            "hybrid_weight_effect_validation": ext["weight_val"],
-            "hybrid_weight_effect_holdout": ext["weight_hold"],
+            "hybrid_ml_weight": ext["weight"],
+            "weight_grid": ext["weight_grid"],
+            "weight_policy": "ML weight picked on validation PR-AUC (tie: top-5% recall) from a 0.5-1.0 grid; "
+            "holdout columns are for reading only",
+            "medium_policy": f"Medium = highest validation cut-off where High+Medium catch >= {MEDIUM_TARGET_RECALL:.0%} of frauds",
         },
         "feature_importance": importance,
         "feature_importance_base": importance_base,
@@ -348,7 +355,7 @@ def run_training(con=None, seed=None, quiet=False, save=True) -> dict:
                 "version": version,
                 "features": ext["features"],
                 "ring_doctors": ext["ring"],
-                "hybrid_ml_weight": w,
+                "hybrid_ml_weight": ext["weight"],
             },
             ad / "bundle.joblib",
         )
@@ -403,7 +410,6 @@ def _extended(con, ref, rules, live, yl, amt_l, rule_l, seed, s, cost_kw) -> dic
     y = h["label"].to_numpy(bool)
     amt = h.claim_amount.to_numpy()
     rule = R.rule_score(F.rule_inputs(h, ref), rules).to_numpy()
-    w = s.hybrid_ml_weight
     n_est = pick_n_estimators(X, y, h.event_date, seed)
     Xtr, ytr = X[tr].reset_index(drop=True), y[tr]
 
@@ -426,17 +432,37 @@ def _extended(con, ref, rules, live, yl, amt_l, rule_l, seed, s, cost_kw) -> dic
 
     p_va = cal.predict(model.predict_proba(X[va])[:, 1])
     pct_va = ml_percentile(p_va, ref_sorted)
-    hyb_va = hybrid_score(pct_va, rule[va], w)
     Xl = F.build_features(live, ref, extended=True, ring_doctors=ring)
     p_l = cal.predict(model.predict_proba(Xl)[:, 1])
     pct_l = ml_percentile(p_l, ref_sorted)
+
+    # ML-vs-rules weight: grid on VALIDATION data only. Best = highest validation PR-AUC (ties: top-5% recall).
+    # The holdout columns are reported for the user to read; they play no part in the choice.
+    grid = {}
+    for wt in MAIN_WEIGHT_GRID:
+        mv = E.metrics(y[va], hybrid_score(pct_va, rule[va], wt), 0.0)
+        mh = E.metrics(yl, hybrid_score(pct_l, rule_l, wt), 0.0)
+        grid[str(wt)] = {
+            "validation": {k: mv[k] for k in ("roc_auc", "pr_auc", "recall_at_top5pct")},
+            "holdout": {k: mh[k] for k in ("roc_auc", "pr_auc", "recall_at_top5pct")},
+        }
+    w = max(
+        MAIN_WEIGHT_GRID,
+        key=lambda wt: (
+            round(grid[str(wt)]["validation"]["pr_auc"], 6),
+            round(grid[str(wt)]["validation"]["recall_at_top5pct"], 6),
+        ),
+    )
+    hyb_va = hybrid_score(pct_va, rule[va], w)
     hyb_l = hybrid_score(pct_l, rule_l, w)
 
     thr = {
         "xgboost": E.choose_threshold(y[va], p_va, amt[va], **cost_kw),
         "hybrid": E.choose_threshold(y[va], hyb_va, amt[va], **cost_kw),
     }
-    medium = min(E.f_beta_threshold(y[va], hyb_va, 2.0), thr["hybrid"] - 1.0)
+    # Medium band: the F2-optimal cut-off sits ABOVE the cost-optimal High cut-off here, so the old rule
+    # min(F2, High - 1) collapsed Medium to a one-point sliver. A recall target gives a band with a stated meaning.
+    medium = min(E.recall_target_threshold(y[va], hyb_va, MEDIUM_TARGET_RECALL), thr["hybrid"] - 1.0)
     m = lambda yy, sc, key, a: E.metrics(yy, sc, thr[key], a, curves=True, **cost_kw)
     return {
         "model": model,
@@ -448,6 +474,8 @@ def _extended(con, ref, rules, live, yl, amt_l, rule_l, seed, s, cost_kw) -> dic
         "n_train": int(tr.sum()),
         "n_val": int(va.sum()),
         "cv": cv,
+        "weight": w,
+        "weight_grid": grid,
         "thr": thr,
         "medium_hybrid": medium,
         "validation": {
@@ -457,16 +485,6 @@ def _extended(con, ref, rules, live, yl, amt_l, rule_l, seed, s, cost_kw) -> dic
         "holdout": {
             "xgboost_extended": m(yl, p_l, "xgboost", amt_l),
             "hybrid_extended": m(yl, hyb_l, "hybrid", amt_l),
-        },
-        "weight_val": {
-            str(wt): _short(
-                E.metrics(y[va], hybrid_score(pct_va, rule[va], wt), thr["hybrid"], amt[va], **cost_kw)
-            )
-            for wt in HYBRID_WEIGHTS
-        },
-        "weight_hold": {
-            str(wt): _short(E.metrics(yl, hybrid_score(pct_l, rule_l, wt), thr["hybrid"], amt_l, **cost_kw))
-            for wt in HYBRID_WEIGHTS
         },
     }
 

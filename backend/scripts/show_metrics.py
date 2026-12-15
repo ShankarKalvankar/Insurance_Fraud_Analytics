@@ -57,13 +57,13 @@ def main():
             f"| {NAMES.get(k, k)} | {v['roc_auc_mean']:.3f} +/- {v['roc_auc_std']:.3f} | {v['pr_auc_mean']:.3f} +/- {v['pr_auc_std']:.3f} |"
         )
     print(
-        "\n**Hybrid weight (ML share) effect, MAIN model, ranking quality only** (threshold fixed, so flagged counts are not comparable)\n"
+        f"\n**ML weight grid, MAIN model** (chosen on validation: {e['hybrid_ml_weight']}; ranking quality only; 1.0 = ML percentile alone)\n"
     )
     print(
         "| ML weight | val ROC | val PR | val R@5% | holdout ROC | holdout PR | holdout R@5% |\n|---|---|---|---|---|---|---|"
     )
-    for w, v in e["hybrid_weight_effect_validation"].items():
-        h = e["hybrid_weight_effect_holdout"][w]
+    for w, g in e["weight_grid"].items():
+        v, h = g["validation"], g["holdout"]
         print(
             f"| {w} | {v['roc_auc']:.3f} | {v['pr_auc']:.3f} | {v['recall_at_top5pct']:.3f} | {h['roc_auc']:.3f} | {h['pr_auc']:.3f} | {h['recall_at_top5pct']:.3f} |"
         )
