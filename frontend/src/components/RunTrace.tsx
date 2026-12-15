@@ -17,7 +17,7 @@ export function RunTrace({ steps }: { steps: RunStep[] }) {
         <tbody>
           {steps.map((s, i) => (
             <tr key={s.id} className="border-t border-slate-100 align-top">
-              <td className="py-1 pr-3 text-slate-400">{i + 1}</td>
+              <td className="py-1 pr-3 text-slate-500">{i + 1}</td>
               <td className="pr-3 font-medium">{s.node}</td>
               <td className={`pr-3 ${STYLE[s.status] ?? ''}`}>{TEXT[s.status] ?? s.status}</td>
               <td className="pr-3 tabular-nums">{dateTime(s.started_at)}</td>

@@ -6,7 +6,7 @@ import { num, rupees } from '../lib/format'
 import type { LiveClaim } from '../lib/types'
 import RunView, { StatusBadge } from '../components/RunView'
 import { useToast } from '../components/toastContext'
-import { Card, ErrorBox, RiskBadge, Spinner } from '../components/ui'
+import { Card, Empty, ErrorBox, RiskBadge, Spinner } from '../components/ui'
 
 export default function Live() {
   const qc = useQueryClient()
@@ -38,7 +38,8 @@ export default function Live() {
       </div>
       {q.isPending && <Spinner />}
       {q.isError && <ErrorBox error={q.error} retry={() => q.refetch()} />}
-      {q.data && (
+      {q.data && q.data.items.length === 0 && <Empty title="No live arrivals found.">The live.tpa_claims_raw table is empty. Run the ingest step (make data).</Empty>}
+      {q.data && q.data.items.length > 0 && (
         <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
@@ -54,7 +55,7 @@ export default function Live() {
                   <td className="text-right tabular-nums">{rupees(c.claim_amount)}</td>
                   <td className="text-right tabular-nums">{num(c.hybrid_score, 1)}</td>
                   <td><RiskBadge band={c.risk_band} /></td>
-                  <td>{c.run_status ? <StatusBadge status={c.run_status} /> : <span className="text-slate-400">Not replayed</span>}</td>
+                  <td>{c.run_status ? <StatusBadge status={c.run_status} /> : <span className="text-slate-500">Not replayed</span>}</td>
                   <td className="space-x-2 whitespace-nowrap pr-3 text-right">
                     {c.run_id && <button onClick={() => setActive({ runId: c.run_id!, claimId: c.claim_id })} className="text-sky-800 hover:underline">View run</button>}
                     <button onClick={() => replay.mutate(c.claim_id)} disabled={replay.isPending || c.run_status === 'running' || c.run_status === 'waiting_for_approval'}

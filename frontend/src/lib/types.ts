@@ -206,3 +206,46 @@ export interface LiveClaim {
 }
 
 export interface Paged<T> { items: T[]; total: number; page: number; page_size: number }
+
+export interface ModelEval {
+  n: number
+  n_fraud: number
+  roc_auc: number
+  pr_auc: number
+  threshold: number
+  flagged: number
+  precision: number
+  recall: number
+  recall_at_top5pct: number
+  total_cost?: number
+  pr_curve?: [number, number][]
+  roc_curve?: [number, number][]
+}
+export interface WeightGridRow {
+  validation: { roc_auc: number; pr_auc: number; recall_at_top5pct: number }
+  holdout: { roc_auc: number; pr_auc: number; recall_at_top5pct: number }
+}
+export interface ModelMetricsFull extends ModelMetrics {
+  seed: number
+  settings: { hybrid_ml_weight: number; hybrid_ml_weight_base: number; medium_target_recall: number; cost_investigation: number; fraud_loss_fraction: number }
+  split: { train_rows: number; train_fraud: number; val_rows: number; val_fraud: number; split_date: string }
+  threshold_policy: string
+  validation_time_split: Record<string, ModelEval>
+  holdout_live_health: Record<string, ModelEval>
+  cv_train_period: Record<string, { roc_auc_mean: number; roc_auc_std: number; pr_auc_mean: number; pr_auc_std: number }>
+  feature_importance: { feature: string; gain: number }[]
+  feature_importance_base: { feature: string; gain: number }[]
+  extended_model: { hybrid_ml_weight: number; weight_grid: Record<string, WeightGridRow>; weight_policy: string; medium_policy: string; ring_doctors: string[] }
+}
+export interface SweepPoint { t: number; flagged: number; tp: number; fp: number; fn: number; precision: number | null; recall: number; cost: number }
+export interface Sweep {
+  dataset: string
+  n: number
+  n_fraud: number
+  cost_if_flag_nothing: number
+  cost_investigation: number
+  high: number
+  medium: number
+  ml_weight: number
+  points: SweepPoint[]
+}

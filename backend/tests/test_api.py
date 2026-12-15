@@ -3,6 +3,7 @@
 import shutil
 import statistics
 import time
+from itertools import pairwise
 
 import duckdb
 import pytest
@@ -334,3 +335,24 @@ def test_refuses_default_credentials_without_dev_mode(monkeypatch):
     )
     with TestClient(create_app()) as c:
         assert c.get("/api/health").status_code == 200
+
+
+def test_threshold_sweep_matches_single_threshold_endpoint(client):
+    sw = client.get("/api/model/threshold-sweep").json()
+    pts = sw["points"]
+    assert sw["n"] == 9347 and pts[0]["t"] == 0 and pts[-1]["t"] == 100
+    assert all(a["flagged"] >= b["flagged"] for a, b in pairwise(pts))  # stricter cut-off never flags more
+    assert pts[0]["flagged"] == sw["n"] and pts[0]["recall"] == 1.0
+    t = 93.5
+    one = client.get("/api/model/threshold", params={"value": t, "score": "hybrid"}).json()
+    at = next(p for p in pts if p["t"] == t)
+    assert at["flagged"] == one["flagged"] and abs(at["recall"] - one["recall"]) < 1e-9
+    assert sw["high"] > sw["medium"] and sw["ml_weight"] == 1.0
+
+
+def test_threshold_sweep_needs_login(client):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    assert TestClient(app).get("/api/model/threshold-sweep").status_code == 401

@@ -6,7 +6,7 @@ import { dateTime } from '../lib/format'
 import type { Alert } from '../lib/types'
 import Pager from '../components/Pager'
 import { useToast } from '../components/toastContext'
-import { ErrorBox, RiskBadge, Spinner } from '../components/ui'
+import { Empty, ErrorBox, RiskBadge, Spinner } from '../components/ui'
 
 const PAGE = 50
 
@@ -40,7 +40,7 @@ export default function Alerts() {
       </div>
       {q.isPending && <Spinner />}
       {q.isError && <ErrorBox error={q.error} retry={() => q.refetch()} />}
-      {q.data && q.data.items.length === 0 && <p className="rounded border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">No alerts match.</p>}
+      {q.data && q.data.items.length === 0 && <Empty title="No alerts match.">Try another status filter.</Empty>}
       {q.data && q.data.items.length > 0 && (
         <>
           <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white shadow-sm">

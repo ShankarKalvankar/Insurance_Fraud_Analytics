@@ -7,6 +7,7 @@ import ClaimDetail from './pages/ClaimDetail'
 import Claims from './pages/Claims'
 import Live from './pages/Live'
 import Login from './pages/Login'
+import ModelMonitor from './pages/ModelMonitor'
 import Overview from './pages/Overview'
 import RunDetailPage from './pages/RunDetailPage'
 import Runs from './pages/Runs'
@@ -31,6 +32,7 @@ export default function App() {
         <Route path="runs/:runId" element={<RunDetailPage />} />
         <Route path="alerts" element={<Alerts />} />
         <Route path="audit" element={<Audit />} />
+        <Route path="model" element={<ModelMonitor />} />
         <Route path="*" element={<p className="p-8 text-slate-500">Page not found.</p>} />
       </Route>
     </Routes>

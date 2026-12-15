@@ -97,3 +97,32 @@ describe('Live claims', () => {
     expect(within(row).getByText('Running')).toBeInTheDocument()
   })
 })
+
+describe('Live claims after an API restart', () => {
+  it('shows an interrupted run as failed, offers it again as the next replay, and replays it', async () => {
+    let replayed = false
+    const row = (over: object) => ({ claim_id: 'DEMO-CLM-011548', policy_number: 'P1', hospital_id: 'H05', procedure_code: 'X', claim_amount: 1, submitted_on: '2026-11-18', rule_score: 1, ml_prob: 0.1, hybrid_score: 85.4, risk_band: 'Low', run_id: null, run_status: null, ...over })
+    const calls = mockFetch([
+      ['GET', /\/api\/live\/claims/, () => ({ items: [row(replayed ? { run_id: 'RUN-2', run_status: 'running' } : { run_id: 'RUN-1', run_status: 'failed' })], total: 1, next_to_replay: replayed ? null : 'DEMO-CLM-011548' })],
+      ['POST', /\/claims\/live\/replay/, () => { replayed = true; return { run_id: 'RUN-2', claim_id: 'DEMO-CLM-011548', status: 'running', live_arrivals: 1 } }],
+      ['GET', /\/stream/, () => sseRes([], false)],
+      ['GET', /\/api\/runs\/RUN-2$/, () => ({ run_id: 'RUN-2', claim_id: 'DEMO-CLM-011548', status: 'running', started_at: '2026-12-15T10:00:00', finished_at: null, verdict: null, report: null, steps: [], decisions: [], evidence: {}, state: {} })],
+    ])
+    renderApp(<Live />)
+    const tr = (await screen.findByRole('link', { name: 'DEMO-CLM-011548' })).closest('tr')!
+    expect(within(tr).getByText('Failed')).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('button', { name: /Replay next \(DEMO-CLM-011548\)/ }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/claims/live/replay'))).toBe(true))
+    expect(await screen.findByText('Live run for DEMO-CLM-011548')).toBeInTheDocument()
+  })
+  it('shows an empty state when there are no arrivals, and an error with retry when the API is down', async () => {
+    mockFetch([['GET', /\/api\/live\/claims/, () => ({ items: [], total: 0, next_to_replay: null })]])
+    const { unmount } = renderApp(<Live />)
+    expect(await screen.findByText('No live arrivals found.')).toBeInTheDocument()
+    unmount()
+    vi.unstubAllGlobals()
+    mockFetch([['GET', /\/api\/live\/claims/, () => new Response(JSON.stringify({ detail: 'Database not built' }), { status: 503 })]])
+    renderApp(<Live />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Database not built')
+  })
+})

@@ -23,3 +23,8 @@ def model_threshold(
     session=Depends(get_session),
 ):
     return ms.threshold_report(con, st.effective(session), score, value)
+
+
+@router.get("/model/threshold-sweep")
+def model_threshold_sweep(con=Depends(get_duck), session=Depends(get_session)):
+    return ms.threshold_sweep(con, st.effective(session))

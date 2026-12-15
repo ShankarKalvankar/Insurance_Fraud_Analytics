@@ -2,15 +2,16 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '../lib/api'
+import { chartColors, useTheme } from '../lib/themeContext'
 import { num, pct, rupeesShort } from '../lib/format'
 import type { ModelMetrics, Overview as OverviewData } from '../lib/types'
 import { Card, ErrorBox, Spinner, Stat } from '../components/ui'
 
 // Two series, two clearly different colours (blue / orange), also distinguished by chart type.
-const BLUE = '#2563eb'
-const ORANGE = '#ea580c'
 
 export default function Overview() {
+  const { theme } = useTheme()
+  const C = chartColors(theme)
   const q = useQuery({ queryKey: ['overview'], queryFn: () => api<OverviewData>('/overview') })
   const m = useQuery({ queryKey: ['model-metrics'], queryFn: () => api<ModelMetrics>('/model/metrics') })
   if (q.isPending) return <Spinner />
@@ -30,21 +31,21 @@ export default function Overview() {
         <Stat label="Total claimed" value={rupeesShort(kpis.total_claimed)} />
       </div>
       <p className="text-xs text-slate-500">
-        High = hybrid score ≥ {settings.risk_high_hybrid.toFixed(1)}, Medium ≥ {settings.risk_medium_hybrid.toFixed(1)} (hybrid = {Math.round(settings.hybrid_ml_weight * 100)}% ML percentile + {Math.round((1 - settings.hybrid_ml_weight) * 100)}% rule score). Cut-offs come from validation data (High = cost-optimal, Medium = F2-optimal) and are editable settings.
+        High = hybrid score ≥ {settings.risk_high_hybrid.toFixed(1)}, Medium ≥ {settings.risk_medium_hybrid.toFixed(1)} (score = {Math.round(settings.hybrid_ml_weight * 100)}% ML percentile{settings.hybrid_ml_weight < 1 ? ` + ${Math.round((1 - settings.hybrid_ml_weight) * 100)}% rule score` : '; the rule score is shown as an explanation, not added'}). Cut-offs come from validation data only (High = cost-optimal, Medium = the level where High + Medium catch 60% of validation frauds) and are editable settings. <Link className="underline" to="/model">Model monitor</Link>
       </p>
 
       <Card title="Claims and high-risk claims per month">
         <div className="h-64" role="img" aria-label="Claims per month as bars and high-risk claims as a line">
           <ResponsiveContainer>
             <ComposedChart data={monthly} margin={{ left: 0, right: 8, top: 8 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis dataKey="month" tick={{ fontSize: 11 }} />
-              <YAxis yAxisId="l" tick={{ fontSize: 11 }} />
-              <YAxis yAxisId="r" orientation="right" tick={{ fontSize: 11 }} />
-              <Tooltip />
+              <CartesianGrid strokeDasharray="3 3" stroke={C.grid} />
+              <XAxis dataKey="month" tick={{ fontSize: 11, fill: C.axis }} />
+              <YAxis yAxisId="l" tick={{ fontSize: 11, fill: C.axis }} />
+              <YAxis yAxisId="r" orientation="right" tick={{ fontSize: 11, fill: C.axis }} />
+              <Tooltip contentStyle={{ background: C.tipBg, borderColor: C.tipBorder, color: C.tipText }} />
               <Legend />
-              <Bar yAxisId="l" dataKey="health_claims" name="Health claims" fill={BLUE} fillOpacity={0.7} />
-              <Line yAxisId="r" dataKey="flagged" name="High risk" stroke={ORANGE} strokeWidth={2} dot={false} />
+              <Bar yAxisId="l" dataKey="health_claims" name="Health claims" fill={C.blue} fillOpacity={0.7} />
+              <Line yAxisId="r" dataKey="flagged" name="High risk" stroke={C.orange} strokeWidth={2} dot={false} />
             </ComposedChart>
           </ResponsiveContainer>
         </div>
@@ -75,7 +76,7 @@ function RateBars({ rows }: { rows: { key: string; name: string; rate: number; n
           <div className="h-3 rounded bg-slate-100">
             <div className="h-3 rounded bg-orange-500" style={{ width: `${(r.rate / max) * 100}%` }} />
           </div>
-          <span className="text-right tabular-nums text-slate-600">{pct(r.rate)} <span className="text-slate-400">of {num(r.n)}</span></span>
+          <span className="text-right tabular-nums text-slate-600">{pct(r.rate)} <span className="text-slate-500">of {num(r.n)}</span></span>
         </li>
       ))}
     </ul>
@@ -87,7 +88,7 @@ function ModelSummary({ m }: { m: ModelMetrics }) {
   const rows: [string, Record<string, number>, 'main' | 'baseline'][] = [
     ['Main: XGBoost, extended features', c.main_extended_xgboost, 'main'],
     ['Baseline: XGBoost, base features', c.baseline_base_xgboost, 'baseline'],
-    ['Main hybrid (70% ML + 30% rules)', c.main_hybrid, 'main'],
+    ['Main risk score (hybrid)', c.main_hybrid, 'main'],
     ['Baseline hybrid', c.baseline_hybrid, 'baseline'],
   ]
   return (

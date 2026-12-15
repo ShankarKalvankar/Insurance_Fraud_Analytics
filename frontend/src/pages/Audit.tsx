@@ -5,7 +5,7 @@ import { api, qs } from '../lib/api'
 import { dateTime } from '../lib/format'
 import type { AuditRow, Paged } from '../lib/types'
 import Pager from '../components/Pager'
-import { ErrorBox, Spinner } from '../components/ui'
+import { Empty, ErrorBox, Spinner } from '../components/ui'
 
 const PAGE = 50
 const TYPES = [['', 'All events'], ['agent', 'Agent runs'], ['decision', 'Decisions'], ['alert', 'Alert acknowledgements'], ['setting', 'Settings'], ['live', 'Live replays'], ['auth', 'Sign-ins']]
@@ -49,7 +49,7 @@ export default function Audit() {
       </div>
       {q.isPending && <Spinner />}
       {q.isError && <ErrorBox error={q.error} retry={() => q.refetch()} />}
-      {q.data && q.data.items.length === 0 && <p className="rounded border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">No audit entries match.</p>}
+      {q.data && q.data.items.length === 0 && <Empty title="No audit entries match.">Clear a filter to see more.</Empty>}
       {q.data && q.data.items.length > 0 && (
         <>
           <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">

@@ -73,3 +73,48 @@ def threshold_report(con, eff: dict, score: str, value: float) -> dict:
         "cost_if_flag_nothing",
     )
     return {"score": score, "dataset": "holdout: health claims in silver.claims", **{k: m[k] for k in keep}}
+
+
+def threshold_sweep(con, eff: dict, step: float = 0.5) -> dict:
+    """Precision / recall / flagged count at every cut-off from 0 to 100 on the hybrid score (holdout health claims).
+
+    One call feeds the Model monitor slider, so moving it needs no further requests. Labels: evaluation only.
+    """
+    cte, p = scored_cte(eff)
+    r = rows(
+        con,
+        f"WITH {cte} SELECT claim_id, hybrid_score AS s, claim_amount FROM c WHERE hybrid_score IS NOT NULL",
+        p,
+    )
+    labels = E.holdout_labels(con)
+    y = np.array([bool(labels.get(x["claim_id"], False)) for x in r])
+    s = np.array([x["s"] for x in r], float)
+    amt = np.array([x["claim_amount"] for x in r], float)
+    cfg = get_settings()
+    points = []
+    for t in np.arange(0, 100 + step, step):
+        f = s >= t
+        tp, fp = int((f & y).sum()), int((f & ~y).sum())
+        points.append(
+            {
+                "t": round(float(t), 2),
+                "flagged": int(f.sum()),
+                "tp": tp,
+                "fp": fp,
+                "fn": int(y.sum()) - tp,
+                "precision": tp / (tp + fp) if tp + fp else None,
+                "recall": tp / max(1, int(y.sum())),
+                "cost": float(cfg.cost_investigation * f.sum() + cfg.fraud_loss_fraction * amt[y & ~f].sum()),
+            }
+        )
+    return {
+        "dataset": "holdout: health claims in silver.claims (labels: answer key, evaluation only)",
+        "n": len(y),
+        "n_fraud": int(y.sum()),
+        "cost_if_flag_nothing": float(cfg.fraud_loss_fraction * amt[y].sum()),
+        "cost_investigation": cfg.cost_investigation,
+        "high": eff["risk_high_hybrid"],
+        "medium": eff["risk_medium_hybrid"],
+        "ml_weight": eff["hybrid_ml_weight"],
+        "points": points,
+    }

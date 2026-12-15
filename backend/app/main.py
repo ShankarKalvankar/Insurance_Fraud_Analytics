@@ -27,6 +27,9 @@ def create_app() -> FastAPI:
             )
         if bad:
             log.warning("DEV_MODE=true: running with default credentials (%s). Never expose this.", bad)
+        from .agent.runner import fail_interrupted_runs
+
+        fail_interrupted_runs()
         yield
 
     app = FastAPI(title="Insurance Fraud Platform API (synthetic data)", version="0.4.0", lifespan=lifespan)

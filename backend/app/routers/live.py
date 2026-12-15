@@ -62,5 +62,6 @@ def live_claims(con=Depends(get_duck), session=Depends(get_session)):
                 "run_status": run.status if run else None,
             }
         )
-    nxt = next((i["claim_id"] for i in items if i["run_id"] is None), None)
+    # a failed (e.g. interrupted by a restart) or never-started run does not count as "replayed"
+    nxt = next((i["claim_id"] for i in items if i["run_status"] in (None, "failed")), None)
     return {"items": items, "total": len(items), "next_to_replay": nxt}

@@ -72,7 +72,11 @@ def replay_live(
         for r in cs.rows(con, "select clm_no from live.tpa_claims_raw order by submitted_at, clm_no")
     ]
     if claim_id is None:
-        done = set(session.scalars(select(AgentRun.claim_id).where(AgentRun.claim_id.in_(live))))
+        done = set(
+            session.scalars(
+                select(AgentRun.claim_id).where(AgentRun.claim_id.in_(live), AgentRun.status != "failed")
+            )
+        )
         todo = [c for c in live if c not in done]
         if not todo:
             raise HTTPException(

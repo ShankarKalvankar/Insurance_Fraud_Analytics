@@ -6,7 +6,7 @@ import type { Paged, Run } from '../lib/types'
 import Pager from '../components/Pager'
 import { StatusBadge } from '../components/RunView'
 import { ACTION_LABEL, cap, duration } from '../lib/runUi'
-import { ErrorBox, RiskBadge, Spinner } from '../components/ui'
+import { Empty, ErrorBox, RiskBadge, Spinner } from '../components/ui'
 
 const STATUSES = ['running', 'waiting_for_approval', 'completed', 'failed', 'cleared']
 const PAGE = 25
@@ -40,7 +40,7 @@ export default function Runs() {
       {q.isPending && <Spinner />}
       {q.isError && <ErrorBox error={q.error} retry={() => q.refetch()} />}
       {q.data && q.data.items.length === 0 && (
-        <p className="rounded border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">No runs yet. Open a claim and press Investigate, or replay a live claim.</p>
+        <Empty title="No runs yet.">Open a claim and press Investigate, or replay a live claim.</Empty>
       )}
       {q.data && q.data.items.length > 0 && (
         <>

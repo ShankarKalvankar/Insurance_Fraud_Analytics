@@ -37,7 +37,7 @@ const STATE_TEXT: Record<NodeState, string> = {
   pending: 'Pending', running: 'Running…', ok: 'Done', failed: 'Failed', skipped: 'Skipped', waiting: 'Waiting for your decision',
 }
 const STATE_STYLE: Record<NodeState, string> = {
-  pending: 'text-slate-400', running: 'text-sky-700', ok: 'text-emerald-700', failed: 'text-red-700', skipped: 'text-slate-500', waiting: 'text-amber-700',
+  pending: 'text-slate-500', running: 'text-sky-700', ok: 'text-emerald-700', failed: 'text-red-700', skipped: 'text-slate-500', waiting: 'text-amber-700',
 }
 const STATE_ICON: Record<NodeState, string> = { pending: '○', running: '◔', ok: '✓', failed: '✕', skipped: '–', waiting: '⏸' }
 
@@ -81,7 +81,7 @@ export default function RunView({ runId, onChange }: { runId: string; onChange?:
               <span className={`mr-2 text-xs font-medium ${STATE_STYLE[state]}`}>{STATE_TEXT[state]}</span>
               {step?.summary}
             </span>
-            <span className="text-right text-xs tabular-nums text-slate-400">{seconds(step)}</span>
+            <span className="text-right text-xs tabular-nums text-slate-500">{seconds(step)}</span>
           </li>
         ))}
       </ol>

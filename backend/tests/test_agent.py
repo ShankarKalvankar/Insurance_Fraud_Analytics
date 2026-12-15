@@ -558,3 +558,39 @@ def test_live_claims_listing(client):
         again = {i["claim_id"]: i for i in client.get("/api/live/claims").json()["items"]}
         assert again[nxt]["run_id"] == run_id
         wait_for(client, run_id, {"waiting_for_approval", "cleared", "completed", "failed"})
+
+
+def test_live_replay_is_clean_after_a_restart(client):
+    """A run left 'running' by a dead process is marked failed at start-up; a paused run is kept; replay picks up again."""
+    from app.agent import runner as RN
+    from app.db import sqlite_session
+    from app.models_sql import AgentRun
+
+    live = client.get("/api/live/claims").json()
+    nxt = live["next_to_replay"]
+    assert nxt is not None
+    # simulate: the API died mid-run (row says running, no worker thread exists)
+    with sqlite_session() as s:
+        s.add(AgentRun(run_id="RUN-ORPHAN0001", claim_id=nxt, status="running", started_by="tester"))
+        s.add(
+            AgentRun(
+                run_id="RUN-WAITING001",
+                claim_id="DEMO-CLM-011570",
+                status="waiting_for_approval",
+                started_by="tester",
+            )
+        )
+        s.commit()
+    assert RN.fail_interrupted_runs() == 1  # what the lifespan does at start-up
+    run = client.get("/api/runs/RUN-ORPHAN0001").json()
+    assert run["status"] == "failed" and run["steps"][-1]["node"] == "restart"
+    assert client.get("/api/runs/RUN-WAITING001").json()["status"] == "waiting_for_approval"
+    audit = client.get("/api/audit", params={"type": "agent"}).json()["items"]
+    assert any(a["action"] == "agent.run.failed" and a["entity_id"] == "RUN-ORPHAN0001" for a in audit)
+    # the failed claim does not count as replayed: it is offered again, and replaying it works
+    live2 = client.get("/api/live/claims").json()
+    assert live2["next_to_replay"] == nxt
+    assert {i["claim_id"]: i["run_status"] for i in live2["items"]}[nxt] == "failed"
+    r = client.post("/api/claims/live/replay")
+    assert r.status_code == 202 and r.json()["claim_id"] == nxt
+    wait_for(client, r.json()["run_id"], {"waiting_for_approval", "completed", "cleared", "failed"})

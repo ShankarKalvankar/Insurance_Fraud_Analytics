@@ -6,7 +6,7 @@ import { api } from '../lib/api'
 import { activeFilterCount, apiQuery, parseFilters, toSearchParams, type ClaimFilters } from '../lib/claimFilters'
 import { num, rupees, shortDate } from '../lib/format'
 import type { ClaimRow, Overview, Page } from '../lib/types'
-import { ErrorBox, RiskBadge } from '../components/ui'
+import { Empty, ErrorBox, RiskBadge } from '../components/ui'
 
 const PAGE_SIZE = 200
 const ROW_H = 40
@@ -91,7 +91,7 @@ export default function Claims() {
             ))}
           </div>
           <div ref={scrollRef} className="h-[calc(100vh-20rem)] min-h-80 overflow-y-auto" role="table" aria-rowcount={total}>
-            {!first.isPending && total === 0 && <p className="p-8 text-center text-sm text-slate-500">No claims match these filters.</p>}
+            {!first.isPending && total === 0 && <div className="p-6"><Empty title="No claims match these filters.">Remove a filter, or reset them all.</Empty></div>}
             <div style={{ height: virt.getTotalSize(), position: 'relative' }}>
               {items.map((it) => {
                 const r = rowAt(it.index)

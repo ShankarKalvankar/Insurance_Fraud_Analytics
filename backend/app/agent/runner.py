@@ -31,6 +31,42 @@ def create_run(session, claim_id: str, user: str) -> AgentRun:
     return run
 
 
+def fail_interrupted_runs() -> int:
+    """At API start-up: a run still marked 'running' lost its worker thread with the old process, so it can never
+    finish. Mark it failed (with a step and an audit row) so the UI can offer a clean replay.
+    Runs 'waiting_for_approval' are NOT touched: their state is in the SQLite checkpointer and a decision resumes them.
+    """
+    from sqlalchemy import select
+
+    n = 0
+    with sqlite_session() as s:
+        for run in s.scalars(select(AgentRun).where(AgentRun.status == "running")).all():
+            s.add(
+                RunStep(
+                    run_id=run.run_id,
+                    node="restart",
+                    status="failed",
+                    summary="The API restarted while this run was in progress; replay the claim to run it again",
+                )
+            )
+            run.status, run.finished_at = "failed", now()
+            s.commit()
+            audit(
+                s,
+                "system",
+                "agent.run.failed",
+                "agent_run",
+                run.run_id,
+                run.claim_id,
+                before={"status": "running"},
+                after={"status": "failed", "error": "interrupted by an API restart"},
+            )
+            n += 1
+    if n:
+        log.warning("marked %d interrupted run(s) as failed after a restart", n)
+    return n
+
+
 def submit_run(run_id: str, claim_id: str, user: str, llm: BaseLLM | None = None):
     return _pool.submit(_consume, run_id, G.run_claim, (run_id, claim_id, llm), user)
 
