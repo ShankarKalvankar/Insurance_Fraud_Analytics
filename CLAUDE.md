@@ -16,7 +16,13 @@
     make train      # models + metrics.json
     make score      # scores + writeback (var/model_scores_writeback.csv)
     make api        # FastAPI on :8000
+    make dev        # API + UI together
     make ui         # Vite on :5173 (Node at ~/.local/node)
     make test       # pytest + vitest
     make lint       # ruff + black
     make metrics    # print the metrics tables
+    make readme-metrics  # refresh the metrics block in README.md
+    make repro      # retrain twice, compare every metric
+    make bench      # API latency over HTTP (API must be running)
+    make gap        # why validation PR-AUC moves more than holdout
+    make llm-check  # one investigation with the provider in .env vs mock

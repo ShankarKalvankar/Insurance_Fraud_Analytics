@@ -21,6 +21,9 @@ score:            ## score all health claims + live arrivals, write the writebac
 api:              ## start the API on 0.0.0.0:8000 (reads .env; refuses default credentials unless DEV_MODE=true)
 	cd backend && ../.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 
+dev:              ## API + UI together (Ctrl+C stops both)
+	./scripts/dev.sh
+
 ui:               ## start the UI dev server on 0.0.0.0:5173 (proxies /api to the API)
 	cd frontend && PATH=$$HOME/.local/node/bin:$$PATH npm run dev
 
@@ -31,7 +34,22 @@ test:
 lint:
 	.venv/bin/ruff check backend && .venv/bin/black --check backend
 
+readme-metrics:   ## rewrite the metrics block in README.md from metrics.json
+	$(PY) backend/scripts/show_metrics.py --readme
+
+repro:            ## retrain twice with the fixed seed and compare every metric (a few minutes)
+	$(PY) backend/scripts/check_reproducibility.py
+
+bench:            ## API latency over real HTTP (needs `make api` running)
+	$(PY) backend/scripts/bench_http.py
+
+gap:              ## why validation PR-AUC moves more than holdout PR-AUC (uses the saved model)
+	$(PY) backend/scripts/explain_val_holdout_gap.py
+
+llm-check:        ## one investigation with the provider set in .env, next to the mock run
+	$(PY) backend/scripts/real_llm_check.py
+
 metrics:          ## print the metrics tables from metrics.json
 	$(PY) backend/scripts/show_metrics.py
 
-.PHONY: setup data train score api ui test lint metrics
+.PHONY: readme-metrics setup data train score api dev ui test lint metrics repro bench gap llm-check

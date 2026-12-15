@@ -594,3 +594,28 @@ def test_live_replay_is_clean_after_a_restart(client):
     r = client.post("/api/claims/live/replay")
     assert r.status_code == 202 and r.json()["claim_id"] == nxt
     wait_for(client, r.json()["run_id"], {"waiting_for_approval", "completed", "cleared", "failed"})
+
+
+class ParserFails(BaseLLM):
+    """Like LangChainLLM: the provider's own parser raises ValueError (not a pydantic error) on the first answer."""
+
+    name = "parser"
+
+    def __init__(self):
+        self.n = 0
+
+    def _structured(self, task, schema, system, user, context, images):
+        self.n += 1
+        if self.n == 1:
+            raise ValueError("could not parse the tool call")
+        return GOOD, Usage("parser", 7)
+
+
+def test_provider_parse_errors_are_retried_and_logged():
+    llm = ParserFails()
+    v, _ = llm.structured("investigate", Verdict, "sys", "user", images=[("image/png", b"x" * 10)])
+    assert v.risk == "low" and llm.n == 2
+    first, second = llm.call_log
+    assert (first["ok"], second["ok"]) == (False, True) and "could not parse" in first["error"]
+    assert second["tokens"] == 7 and second["images"] == 1 and second["image_bytes"] == 10
+    assert second["seconds"] >= 0

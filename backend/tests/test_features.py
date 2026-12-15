@@ -144,3 +144,10 @@ def test_live_frame_computes_duplicates_over_warehouse_and_live(con):
     ref = F.Reference(con)
     X = F.build_features(sf.head(100), ref, extended=True, ring_doctors=[])
     assert (X.duplicate_within_14d.to_numpy() == sf.head(100).dup14.to_numpy()).all()
+
+
+def test_live_arrivals_cache_matches_a_fresh_build_and_is_reused(con):
+    a = F.live_arrivals(con)
+    assert F.live_arrivals(con) is a  # reused (the claim detail page asks three times per request)
+    fresh = F.live_frame(con, "live")
+    assert a.reset_index(drop=True).equals(fresh.reset_index(drop=True)) and len(a) == 24

@@ -1,0 +1,13 @@
+Insurance Fraud Detection Platform (prototype)
+
+NOTICE ABOUT THE DATA
+All data used by this project (the contents of Data/, the generated databases, the model files
+and every claim, policy, hospital, doctor and person name shown in the application) is SYNTHETIC.
+It was generated for demonstration. It describes no real person, hospital, policy or claim, and
+any resemblance to real ones is coincidental. Metrics measured on it say nothing about
+real-world accuracy and must not be used to justify decisions about real claims.
+
+NOTICE ABOUT THE CODE
+No open-source licence has been chosen yet. Until the owner adds one, all rights are reserved
+by the repository owner; do not assume permission to reuse or redistribute the code. Third-party
+dependencies keep their own licences (see backend/requirements.txt and frontend/package.json).

@@ -6,6 +6,7 @@ which the nodes turn into a failed step instead of crashing the run.
 
 import base64
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -57,20 +58,40 @@ class BaseLLM:
             prompt = (
                 user if err is None else f"{user}\n\nYour previous answer was invalid ({err}). Answer again."
             )
-            raw, usage = self._structured(task, schema, system, prompt, context or {}, images)
+            t0 = time.perf_counter()
+            rec = {
+                "task": task,
+                "attempt": attempt,
+                "images": len(images or []),
+                "image_bytes": sum(len(b) for _, b in images or []),
+            }
             try:
+                raw, usage = self._structured(task, schema, system, prompt, context or {}, images)
                 obj = raw if isinstance(raw, schema) else schema.model_validate(raw)
                 if validate:
                     validate(obj)
-                log.info("llm %s task=%s attempt=%d tokens=%s", usage.model, task, attempt, usage.tokens)
-                return obj, usage
-            except ValueError as e:  # pydantic.ValidationError is a ValueError
+            except ValueError as e:  # pydantic.ValidationError (and a parser's complaint) are ValueErrors
                 err = str(e).replace("\n", " ")[:300]
+                self._record(rec, t0, ok=False, error=err)
                 log.warning("llm task=%s attempt=%d invalid: %s", task, attempt, err)
+                continue
+            self._record(rec, t0, ok=True, usage=usage)
+            log.info("llm %s task=%s attempt=%d tokens=%s", usage.model, task, attempt, usage.tokens)
+            return obj, usage
         raise LLMOutputError(f"{task}: invalid output after retry: {err}")
 
+    def _record(self, rec: dict, t0: float, ok: bool, usage: "Usage | None" = None, error: str | None = None):
+        """Keep a small call log (latency, tokens, images sent, schema failures) so a run can be audited and compared."""
+        rec.update(seconds=round(time.perf_counter() - t0, 3), ok=ok, error=error)
+        if usage is not None:
+            rec.update(model=usage.model, tokens=usage.tokens)
+        self.__dict__.setdefault("call_log", []).append(rec)
+
     def text(self, task: str, system: str, user: str, *, context: dict | None = None) -> tuple[str, Usage]:
-        return self._text(task, system, user, context or {})
+        t0 = time.perf_counter()
+        out, usage = self._text(task, system, user, context or {})
+        self._record({"task": task, "attempt": 1, "images": 0, "image_bytes": 0}, t0, ok=True, usage=usage)
+        return out, usage
 
 
 # ---------------------------------------------------------------------------------------------- mock

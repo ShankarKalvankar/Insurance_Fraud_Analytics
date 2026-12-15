@@ -4,6 +4,7 @@ Canonical frame (what both loaders produce) -> build_features() -> model matrix.
 Never reads eval.* (answer key).
 """
 
+import os
 import re
 
 import numpy as np
@@ -134,6 +135,22 @@ def live_frame(con, origin: str = "silver") -> pd.DataFrame:
     # (history computes it over the whole table the same way).
     df["dup14"] = duplicate_within_14d(df)
     return df[df.origin == origin].drop(columns="origin").reset_index(drop=True)
+
+
+_LIVE_CACHE: dict = {}
+
+
+def live_arrivals(con) -> pd.DataFrame:
+    """The 24 live arrivals as a canonical frame, cached per database file version (it is a pure function of the
+    warehouse, and building it costs ~70 ms, which the claim detail page would otherwise pay three times per request).
+    The cache key includes the file's modification time, so a re-ingest is picked up. Treat the result as read-only.
+    """
+    path = con.execute("select path from duckdb_databases() where path is not null limit 1").fetchone()[0]
+    key = (path, os.stat(path).st_mtime_ns)
+    if key not in _LIVE_CACHE:
+        _LIVE_CACHE.clear()
+        _LIVE_CACHE[key] = live_frame(con, "live")
+    return _LIVE_CACHE[key]
 
 
 def doctor_id_from_name(name) -> str | None:

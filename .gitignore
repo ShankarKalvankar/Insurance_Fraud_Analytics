@@ -1,5 +1,7 @@
 .venv/
 .env
+.env.*
+!.env.example
 var/
 __pycache__/
 *.pyc
@@ -13,6 +15,10 @@ Data/
 # large / generated
 *.duckdb
 *.sqlite
+*.sqlite-*
+*.sqlite3
+*.pem
+*.key
 *.joblib
 frontend/node_modules/
 frontend/dist/

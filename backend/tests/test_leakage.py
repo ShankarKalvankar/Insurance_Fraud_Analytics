@@ -47,3 +47,48 @@ def test_features_do_not_see_the_label(con):
     a = F.build_features(h, ref)
     b = F.build_features(h.assign(label=~h.label), ref)  # flip every label -> features must not change
     assert a.equals(b)
+
+
+def test_duplicate_feature_only_looks_backwards_in_time(con):
+    """Deleting every later claim must not change a claim's duplicate flag (no peeking at the future)."""
+    h = F.history_frame(con, extended=True).sort_values("admission_date").reset_index(drop=True)
+    full = F.duplicate_within_14d(h)
+    cutoff = h.admission_date.quantile(0.6)
+    part = h[h.admission_date <= cutoff]
+    assert (F.duplicate_within_14d(part).to_numpy() == full[part.index].to_numpy()).all()
+    assert full.sum() > 50  # the check is not vacuous
+
+
+def test_ring_doctors_come_from_the_train_period_only(con):
+    import joblib
+
+    from app.config import get_settings
+    from app.ml.train import SPLIT_DATE
+
+    h = F.history_frame(con, extended=True)
+    train = h[h.event_date < SPLIT_DATE]
+    saved = joblib.load(get_settings().artifacts_dir / "bundle.joblib")["ring_doctors"]
+    assert saved == F.fit_ring_doctors(train)
+    assert train.event_date.max() < SPLIT_DATE
+
+
+def test_model_learns_nothing_from_shuffled_labels(con):
+    """If a feature leaked the label through some side channel, shuffling the labels would not destroy the validation score."""
+    import numpy as np
+    from sklearn.metrics import roc_auc_score
+
+    from app.ml.train import SPLIT_DATE, make_xgb
+
+    ref = F.Reference(con)
+    h = F.history_frame(con, extended=True)
+    tr, va = (h.event_date < SPLIT_DATE).to_numpy(), (h.event_date >= SPLIT_DATE).to_numpy()
+    ring = F.fit_ring_doctors(h[tr])
+    X = F.build_features(h, ref, extended=True, ring_doctors=ring)
+    y = h.label.to_numpy(bool)
+    real = make_xgb(y[tr], 7, 60).fit(X[tr], y[tr])
+    auc_real = roc_auc_score(y[va], real.predict_proba(X[va])[:, 1])
+    rng = np.random.default_rng(7)
+    shuffled = rng.permutation(y[tr])
+    fake = make_xgb(shuffled, 7, 60).fit(X[tr], shuffled)
+    auc_fake = roc_auc_score(y[va], fake.predict_proba(X[va])[:, 1])
+    assert auc_real > 0.7 and abs(auc_fake - 0.5) < 0.07, (auc_real, auc_fake)

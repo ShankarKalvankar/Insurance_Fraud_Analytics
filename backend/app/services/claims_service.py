@@ -134,7 +134,7 @@ def _parse_live_claim(con, claim_id: str) -> dict | None:
     raw = one(con, "select * from live.tpa_claims_raw where clm_no = ?", [claim_id])
     if not raw:
         return None
-    f = F.live_frame(con, "live")
+    f = F.live_arrivals(con)
     d = f[f.claim_id == claim_id].iloc[0]
     return {
         "claim_id": claim_id,
@@ -177,7 +177,7 @@ def claim_core(con, claim_id: str) -> tuple[dict | None, bool]:
 
 def _factors_for_live(con, claim_id: str) -> list[dict]:
     ref, rules = F.Reference(con), R.load_rules(con)
-    f = F.live_frame(con, "live")
+    f = F.live_arrivals(con)
     d = f[f.claim_id == claim_id]
     pts = R.rule_factor_points(F.rule_inputs(d, ref), rules).iloc[0]
     r = d.iloc[0]
@@ -198,7 +198,7 @@ def _factors_for_live(con, claim_id: str) -> list[dict]:
 
 def _severity_live(con, claim_id: str, amount: float) -> dict:
     ref = F.Reference(con)
-    f = F.live_frame(con, "live")
+    f = F.live_arrivals(con)
     d = f[f.claim_id == claim_id].copy()
     d["hospital_tier"] = d.hospital_id.map(ref.hospitals.hospital_tier)
     est = float(F.severity_estimate(d, ref, d.policy_region).iloc[0])
