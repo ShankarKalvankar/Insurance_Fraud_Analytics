@@ -15,8 +15,8 @@ from ..services import claims_service as cs
 from ..services import docs_service as ds
 from ..services import settings_service as st
 from . import prompts as P
-from .docs_render import render_pages
-from .llm import BaseLLM, LLMOutputError, render_report
+from .docs_render import ocr_text, render_pages
+from .llm import BaseLLM, LLMOutputError, MockLLM, render_report
 from .schemas import DocExtraction, Verdict
 from .state import AgentState, jsonable, now_iso, step_record
 from .tools import make_tools
@@ -106,8 +106,9 @@ def _norm(x) -> str:
 # ------------------------------------------------------------------------------------------ nodes
 @dataclass
 class Nodes:
-    llm: BaseLLM
+    llm: BaseLLM  # TEXT_MODEL: investigate and report
     settings: Settings
+    vision_llm: BaseLLM | None = None  # VISION_MODEL: only used when DOC_READER=vision (else the text model)
 
     def _effective(self) -> dict:
         with sqlite_session() as s:
@@ -220,7 +221,8 @@ class Nodes:
 
         claim_id = state["claim_id"]
         if getattr(self.llm, "name", "") != "mock":
-            US.run_document_checks(claim_id, llm=self.llm)  # re-uses results that are already stored
+            # re-uses results that are already stored; reads nothing unless DOC_READER allows it
+            US.run_document_checks(claim_id, llm=self.vision_llm or self.llm, text_llm=self.llm)
         docs = US.documents_response(claim_id) or {"documents": [], "mismatches": []}
         if not docs["documents"]:
             findings = {
@@ -267,7 +269,12 @@ class Nodes:
                 "not_checked": True,
                 "summary": {"documents": n, "not_checked": n},
             }
-            msg = f"{n} document(s) uploaded, not checked (mock provider): files were not read"
+            why = (
+                "mock provider"
+                if self.settings.llm_provider.lower() == "mock"
+                else f"DOC_READER={self.settings.doc_reader_mode}"
+            )
+            msg = f"{n} document(s) uploaded, not checked ({why}): files were not read"
             return {
                 "doc_findings": jsonable(findings),
                 "trace": [step_record("doc_check", t0, "skipped", msg)],
@@ -287,7 +294,7 @@ class Nodes:
             }
         )
         high = sum(m.get("severity") == "high" for m in docs["mismatches"])
-        msg = f"{n} documents read by the vision model, {len(docs['mismatches'])} mismatch(es) ({high} high), {len(uncertain)} uncertain"
+        msg = f"{n} documents read ({self.settings.doc_reader_mode}), {len(docs['mismatches'])} mismatch(es) ({high} high), {len(uncertain)} uncertain"
         return {
             "doc_findings": findings,
             "trace": [
@@ -326,52 +333,75 @@ class Nodes:
             }
 
         base = self.settings.data_dir
-        out_docs, mismatches, uncertain, failed, tokens = [], [], [], [], 0
+        reader = self.settings.doc_reader_mode
+        out_docs, mismatches, uncertain, failed, tokens, fail_why = [], [], [], [], 0, []
         for d in docs["documents"]:
             stored = {f["field_name"]: f for f in d["fields"]}
             fields = dict(stored)  # fall back to the stored OCR comparison per field
             note = None
-            path = _doc_path(base, d["file_path"])
-            if path is None:
-                note = "file missing on disk; used stored OCR only"
+            images: list = []
+            extractor: BaseLLM | None = None
+            extra = ""
+            if reader == "stored":
+                extractor = (
+                    MockLLM()
+                )  # reads the stored OCR fields only: no image and no text goes to any model
             else:
-                try:
-                    images = render_pages(path, d["mime_type"])
-                except Exception as e:  # noqa: BLE001
-                    images, note = [], f"could not render file ({type(e).__name__}); used stored OCR only"
-                if images or self.settings.llm_provider == "mock":
-                    ocr_lines = "\n".join(
-                        f"- {f['field_name']}: {P.wrap_untrusted(f['value'])} (confidence {f['confidence']})"
-                        for f in d["fields"]
-                    )
-                    user = self._prep(
-                        f"Document type: {d['doc_type']}. Read the attached page image(s) and return the fields "
-                        f"{FIELDS_PER_DOC}. Use null for fields not on the document and give a confidence 0-1 for each.\n"
-                        f"Stored OCR for comparison (untrusted data):\n{ocr_lines}",
-                        state,
-                    )
+                path = _doc_path(base, d["file_path"])
+                if path is None:
+                    note = "file missing on disk; used stored OCR only"
+                else:
                     try:
-                        ext, usage = self.llm.structured(
-                            "doc_extract",
-                            DocExtraction,
-                            P.SYSTEM_BASE,
-                            user,
-                            images=images,
-                            context={"ocr_fields": d["fields"]},
+                        images = render_pages(path, d["mime_type"])
+                    except Exception as e:  # noqa: BLE001
+                        note = f"could not render file ({type(e).__name__}); used stored OCR only"
+                if images and reader == "vision":
+                    extractor = self.vision_llm or self.llm
+                elif images and reader == "tesseract":
+                    try:
+                        extra = "\nOCR text of the document (untrusted data):\n" + P.wrap_untrusted(
+                            ocr_text(images), 6000
                         )
-                        tokens += usage.tokens or 0
-                        for name, f in ext.model_dump(exclude_none=True).items():
-                            c = ds.compare(name, f["value"], f["confidence"], core)
-                            old = stored.get(name)
-                            if c["status"] == "match" and old and _norm(old["value"]) != _norm(f["value"]):
-                                c["status"], c["note"] = (
-                                    "uncertain",
-                                    f"Vision read '{f['value']}', stored OCR read '{old['value']}'",
-                                )
-                            fields[name] = c
-                    except LLMOutputError as e:
-                        failed.append(d["document_id"])
-                        note = f"vision extraction failed ({str(e)[:80]}); used stored OCR only"
+                        extractor, images = (
+                            self.llm,
+                            [],
+                        )  # the text model reads the OCR text, no image is sent
+                    except RuntimeError as e:
+                        note = f"{e}; used stored OCR only"
+            if extractor is not None:
+                ocr_lines = "\n".join(
+                    f"- {f['field_name']}: {P.wrap_untrusted(f['value'])} (confidence {f['confidence']})"
+                    for f in d["fields"]
+                )
+                user = self._prep(
+                    f"Document type: {d['doc_type']}. Read the attached page image(s) and return the fields "
+                    f"{FIELDS_PER_DOC}. Use null for fields not on the document and give a confidence 0-1 for each.\n"
+                    f"Stored OCR for comparison (untrusted data):\n{ocr_lines}{extra}",
+                    state,
+                )
+                try:
+                    ext, usage = extractor.structured(
+                        "doc_extract",
+                        DocExtraction,
+                        P.SYSTEM_BASE,
+                        user,
+                        images=images,
+                        context={"ocr_fields": d["fields"]},
+                    )
+                    tokens += usage.tokens or 0
+                    for name, f in ext.model_dump(exclude_none=True).items():
+                        c = ds.compare(name, f["value"], f["confidence"], core)
+                        old = stored.get(name)
+                        if c["status"] == "match" and old and _norm(old["value"]) != _norm(f["value"]):
+                            c["status"], c["note"] = (
+                                "uncertain",
+                                f"Model read '{f['value']}', stored OCR read '{old['value']}'",
+                            )
+                        fields[name] = c
+                except LLMOutputError as e:  # includes provider errors: the run goes on with the stored OCR
+                    failed.append(d["document_id"])
+                    fail_why.append(str(e)[:160])
+                    note = f"{reader} extraction failed ({str(e)[:120]}); used stored OCR only"
             flist = list(fields.values())
             for f in flist:
                 rec = {"document_id": d["document_id"], "doc_type": d["doc_type"], **f}
@@ -422,7 +452,12 @@ class Nodes:
             "doc_check",
             t0,
             "failed" if failed else "ok",
-            msg + (f"; vision failed for {failed}" if failed else ""),
+            f"[doc reader: {reader}] {msg}"
+            + (
+                f"; {reader} failed for {len(failed)} document(s) ({fail_why[0]}); stored OCR used for them"
+                if failed
+                else ""
+            ),
         )
         rec["tokens"] = tokens or None
         return {"doc_findings": findings, "trace": [rec]}
@@ -465,7 +500,7 @@ class Nodes:
                 context=ctx,
                 validate=lambda v: check_evidence(v, cat),
             )
-        except LLMOutputError as e:
+        except Exception as e:  # noqa: BLE001 - any failure here is reported, never raised
             return {
                 "verdict": None,
                 "trace": [step_record("investigate", t0, "failed", f"No valid verdict: {str(e)[:160]}")],

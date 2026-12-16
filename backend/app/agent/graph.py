@@ -35,8 +35,13 @@ def route(state: AgentState) -> str:
     return END if state.get("cleared") else "enrich"
 
 
-def build_graph(llm: BaseLLM | None = None, saver=None):
-    n = Nodes(llm or get_llm(), get_settings())
+def build_graph(llm: BaseLLM | None = None, saver=None, vision_llm: BaseLLM | None = None):
+    s = get_settings()
+    if llm is None:
+        llm = get_llm(s, "text")
+        if vision_llm is None and s.doc_reader_mode == "vision":
+            vision_llm = get_llm(s, "vision")
+    n = Nodes(llm, s, vision_llm)
     g = StateGraph(AgentState)
     for name in ("score", "enrich", "doc_check", "investigate", "approve", "report"):
         g.add_node(name, getattr(n, name))

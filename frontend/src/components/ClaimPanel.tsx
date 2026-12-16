@@ -17,6 +17,7 @@ const BAND_TEXT: Record<string, string> = {
 
 const CHECK_LABEL: Record<string, { text: string; cls: string }> = {
   not_checked_mock: { text: '⚠ Not checked (mock provider)', cls: 'text-amber-800' },
+  not_checked: { text: '⚠ Not checked (document reader is off)', cls: 'text-amber-800' },
   checked: { text: '✓ Read by the vision model', cls: 'text-emerald-700' },
   failed: { text: '✕ Check failed: read by hand', cls: 'text-red-700' },
   pending: { text: '… Waiting to be checked', cls: 'text-slate-600' },

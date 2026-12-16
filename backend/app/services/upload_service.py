@@ -29,8 +29,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 
 from ..agent import prompts as P
-from ..agent.docs_render import render_pages
-from ..agent.llm import LLMOutputError, get_llm
+from ..agent.docs_render import ocr_text, render_pages, tesseract_available
+from ..agent.llm import get_llm
 from ..agent.schemas import DocExtraction
 from ..agent.state import jsonable
 from ..config import get_settings
@@ -440,14 +440,31 @@ def _save_doc(
     return d
 
 
-def _mark_unchecked(provider: str, docs: list[UploadedDocument]) -> None:
-    if provider == "mock":
-        for d in docs:
-            d.check_status, d.checked_with, d.findings = (
-                "not_checked_mock",
-                "mock",
-                {"note": "Documents uploaded, not checked (mock provider)"},
-            )
+def _mark_unchecked(provider: str, docs: list[UploadedDocument], reason: str | None = None) -> None:
+    """Say plainly that the files were not read. `provider` is the LLM provider; `reason` is set when a real provider
+    is configured but the document reader (DOC_READER) cannot read uploads."""
+    for d in docs:
+        if provider == "mock":
+            d.check_status, d.checked_with = "not_checked_mock", "mock"
+            d.findings = {"note": "Documents uploaded, not checked (mock provider)"}
+        elif reason:
+            d.check_status, d.checked_with = "not_checked", "none"
+            d.findings = {"note": f"Documents uploaded, not checked ({reason})"}
+
+
+def _unread_reason(settings) -> str | None:
+    """Why uploaded files cannot be read with the current settings (None = they can). Uploads carry no stored OCR."""
+    mode = settings.doc_reader_mode
+    if mode == "stored" and settings.llm_provider.lower() != "mock":
+        return "DOC_READER=stored: uploaded files have no stored OCR; set DOC_READER=vision to read them"
+    if mode == "tesseract" and not tesseract_available():
+        return "DOC_READER=tesseract but Tesseract is not installed"
+    return None
+
+
+def _mark_unchecked_for_settings(docs: list[UploadedDocument]) -> None:
+    s = get_settings()
+    _mark_unchecked(s.llm_provider.lower(), docs, _unread_reason(s))
 
 
 def ingest_batch(session, user: str, name: str, data: bytes, con) -> dict:
@@ -547,7 +564,7 @@ def ingest_single(session, user: str, fields: dict, files: list[tuple[str, bytes
     session.add(up)
     _store_claims(session, upload_id, [rec])
     docs = [_save_doc(session, user, rec["claim_id"], upload_id, n, d, t, k, m) for n, d, t, k, m in checked]
-    _mark_unchecked(get_settings().llm_provider.lower(), docs)
+    _mark_unchecked_for_settings(docs)
     try:
         session.commit()
     except IntegrityError as e:
@@ -712,22 +729,39 @@ def resolve_file(document_id: str) -> tuple[Path, str] | None:
     return (p, d.mime_type) if p.is_relative_to(root) and p.is_file() else None
 
 
-def run_document_checks(claim_id: str, llm=None, force: bool = False) -> dict:
-    """Read the documents with the vision model and compare name, dates and bill total with the claim.
-    With the mock provider NOTHING is read: documents are marked "not checked (mock provider)"."""
-    provider = get_settings().llm_provider.lower()
+def run_document_checks(claim_id: str, llm=None, force: bool = False, text_llm=None) -> dict:
+    """Read the documents (DOC_READER=vision: images to the vision model; tesseract: OCR text to the text model) and
+    compare name, dates and bill total with the claim. With the mock provider, or DOC_READER=stored, NOTHING is read:
+    documents are marked "not checked". A provider error fails that document only; it never raises."""
+    settings = get_settings()
+    provider = settings.llm_provider.lower()
+    reader = settings.doc_reader_mode
     c = get_claim(claim_id)
     if c is None:
         raise LookupError(claim_id)
     core = core_of(c)
     with sqlite_session() as s:
         docs = list(s.scalars(select(UploadedDocument).where(UploadedDocument.claim_id == claim_id)))
-        if llm is None and provider != "mock":
-            llm = get_llm()
-        if llm is None or getattr(llm, "name", "") == "mock":  # the mock never looks at a file, so say so
-            _mark_unchecked("mock", [d for d in docs if d.check_status != "checked"])
+        reason = _unread_reason(settings)
+        if provider == "mock" or getattr(llm, "name", "") == "mock" or reason:
+            _mark_unchecked(
+                "mock" if provider == "mock" else provider,
+                [d for d in docs if d.check_status != "checked"],
+                reason,
+            )
             s.commit()
             return {"checked": 0, "failed": 0, "not_checked": len(docs)}
+        try:
+            if reader == "vision":
+                llm = llm or get_llm(settings, "vision")
+            else:
+                llm = text_llm or llm or get_llm(settings, "text")
+        except RuntimeError as e:  # provider set but unusable (e.g. empty key)
+            for d in docs:
+                d.check_status, d.checked_with = "failed", provider
+                d.findings = {"fields": [], "note": f"The automatic check could not start ({str(e)[:100]})"}
+            s.commit()
+            return {"checked": 0, "failed": len(docs), "not_checked": 0}
         n_ok = n_fail = 0
         for d in docs:
             if d.check_status == "checked" and not force:
@@ -738,10 +772,16 @@ def run_document_checks(claim_id: str, llm=None, force: bool = False) -> dict:
                 if path is None:
                     raise OSError("file missing on disk")
                 images = render_pages(path[0], d.mime_type)
+                extra = ""
+                if reader == "tesseract":
+                    extra = "\nOCR text of the document (untrusted data):\n" + P.wrap_untrusted(
+                        ocr_text(images), 6000
+                    )
+                    images = []  # the text model reads the OCR text, no image is sent
                 user = (
-                    f"Document type: {d.doc_type}. Read the attached page image(s) and return the fields "
+                    f"Document type: {d.doc_type}. Read the document and return the fields "
                     f"{list(DocExtraction.model_fields)}. Use null for fields that are not on the document and give a "
-                    "confidence between 0 and 1 for each."
+                    f"confidence between 0 and 1 for each.{extra}"
                 )
                 ext, usage = llm.structured("doc_extract", DocExtraction, P.SYSTEM_BASE, user, images=images)
                 fields = [
@@ -751,11 +791,11 @@ def run_document_checks(claim_id: str, llm=None, force: bool = False) -> dict:
                 d.findings = jsonable({"fields": fields, "tokens": usage.tokens, "pages_read": len(images)})
                 d.check_status, d.checked_with = "checked", getattr(llm, "name", provider)
                 n_ok += 1
-            except (LLMOutputError, OSError, RuntimeError, ValueError) as e:
+            except Exception as e:  # noqa: BLE001 - any failure here is reported, never raised
                 d.check_status, d.checked_with = "failed", getattr(llm, "name", provider)
                 d.findings = {
                     "fields": [],
-                    "note": f"The automatic check failed ({type(e).__name__}); read this document by hand",
+                    "note": f"The automatic check failed ({str(e)[:120]}); read this document by hand",
                 }
                 n_fail += 1
         s.commit()
@@ -812,10 +852,12 @@ def documents_response(claim_id: str) -> dict | None:
                     "note": f"Identical file to {dup}",
                 }
             )
-    not_checked = any(d["check_status"] == "not_checked_mock" for d in out)
+    not_checked = any(d["check_status"] in ("not_checked_mock", "not_checked") for d in out)
     failed = [d for d in out if d["check_status"] == "failed"]
     notice = None
-    if not_checked:
+    if any(d["check_status"] == "not_checked" for d in out):
+        notice = (docs[0].findings or {}).get("note", "Documents uploaded, not checked") + "."
+    elif not_checked:
         notice = "Documents uploaded, not checked (mock provider). Set LLM_PROVIDER to a vision-capable provider to read them."
     elif failed:
         notice = f"{len(failed)} document(s) could not be checked automatically. Read them by hand."

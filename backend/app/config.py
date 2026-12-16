@@ -16,7 +16,15 @@ class Settings(BaseSettings):
     random_seed: int = 42
 
     llm_provider: str = "mock"  # mock | anthropic | openai | ollama
-    llm_model: str = ""  # empty = a sensible default per provider
+    llm_model: str = ""  # fallback for TEXT_MODEL (and VISION_MODEL); empty = a sensible default per provider
+    text_model: str = (
+        ""  # model for the investigate and report steps (and summaries); empty = LLM_MODEL, then the default
+    )
+    vision_model: str = ""  # model that reads document images; used only when DOC_READER=vision
+    doc_reader: str = (
+        "stored"  # how doc_check reads documents: stored (OCR already in the data) | tesseract | vision
+    )
+    llm_timeout_seconds: float = 120.0  # one provider call; a slower answer counts as a timeout
     anthropic_api_key: str = ""  # keys live in .env only
     openai_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434"
@@ -41,6 +49,14 @@ class Settings(BaseSettings):
     jwt_secret: str = "change-me-change-me-change-me-32-bytes-min"
     jwt_hours: int = 12
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    @property
+    def doc_reader_mode(self) -> str:
+        """stored | tesseract | vision. The mock provider never reads images, so it always uses the stored OCR."""
+        mode = self.doc_reader.strip().lower()
+        if mode not in ("stored", "tesseract", "vision"):
+            raise ValueError(f"Unknown DOC_READER '{self.doc_reader}' (stored | tesseract | vision)")
+        return "stored" if self.llm_provider.lower() == "mock" else mode
 
     def insecure_defaults(self) -> list[str]:
         bad = []

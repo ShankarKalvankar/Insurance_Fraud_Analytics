@@ -101,7 +101,7 @@ export interface ClaimDocument {
   file_exists: boolean
   duplicate_of: string | null
   fields: DocField[]
-  check_status?: 'pending' | 'not_checked_mock' | 'checked' | 'failed'
+  check_status?: 'pending' | 'not_checked_mock' | 'not_checked' | 'checked' | 'failed'
   checked_with?: string | null
   note?: string | null
 }

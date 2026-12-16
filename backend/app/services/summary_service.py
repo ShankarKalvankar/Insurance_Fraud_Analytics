@@ -58,6 +58,8 @@ def docs_note(docs: dict | None, provider: str) -> str:
     ):  # warehouse / live documents: stored OCR, not an upload
         return f"{n} document(s) on file; {len(docs.get('mismatches') or [])} mismatch(es) in the stored OCR comparison."
     statuses = {d.get("check_status") for d in docs["documents"]}
+    if "not_checked" in statuses:
+        return f"{n} document(s) uploaded, not checked (the document reader is set to stored OCR or is unavailable)."
     if "not_checked_mock" in statuses or docs.get("not_checked"):
         return f"{n} document(s) uploaded, not checked (mock provider)."
     if "failed" in statuses:
@@ -114,7 +116,7 @@ def build_context(detail: dict, docs: dict | None = None) -> dict:
         and docs.get("documents")
         and (
             docs.get("not_checked")
-            or any(d.get("check_status") == "not_checked_mock" for d in docs["documents"])
+            or any(d.get("check_status") in ("not_checked_mock", "not_checked") for d in docs["documents"])
         )
     ):
         checks.append(

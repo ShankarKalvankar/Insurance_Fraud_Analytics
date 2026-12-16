@@ -17,11 +17,56 @@ from .schemas import ClaimSummary, DocExtraction, ExtractedField, Verdict
 
 log = logging.getLogger("fraud.agent.llm")
 
-DEFAULT_MODELS = {"anthropic": "claude-sonnet-5-5", "openai": "gpt-4o", "ollama": "llama3.2-vision"}
+DEFAULT_MODELS = {
+    "anthropic": "claude-sonnet-5-5",
+    "openai": "gpt-4o",
+    "ollama": "llama3.2-vision",
+}  # can read images
+DEFAULT_TEXT_MODELS = {
+    "anthropic": "claude-sonnet-5-5",
+    "openai": "gpt-4o",
+    "ollama": "llama3.2",
+}  # text only is enough
 
 
 class LLMOutputError(RuntimeError):
     """The model did not return a valid answer after one retry."""
+
+
+class LLMProviderError(LLMOutputError):
+    """The provider itself failed (HTTP 4xx/5xx, connection refused, timeout, input it does not support).
+    A subclass of LLMOutputError so every step that already turns a bad answer into a failed step handles it too.
+    """
+
+    def __init__(self, message: str, *, retryable: bool, kind: str):
+        super().__init__(message)
+        self.retryable, self.kind = retryable, kind
+
+
+def classify_provider_error(e: BaseException) -> LLMProviderError:
+    """Turn any exception from a provider call into a clear message, and say whether one retry can help.
+    4xx (except 408 timeout / 429 rate limit) is the request being refused, e.g. a text-only model sent an image:
+    asking again changes nothing. Timeouts, refused connections, 5xx and 429 are worth one more try."""
+    name = type(e).__name__
+    status = getattr(e, "status_code", None) or getattr(getattr(e, "response", None), "status_code", None)
+    text = str(getattr(e, "error", None) or e).replace("\n", " ")[:200]
+    low = f"{name} {text}".lower()
+    if "multimodal" in low or "does not support image" in low or "image input" in low:
+        return LLMProviderError(
+            f"the model does not accept images ({text}); use a vision model or DOC_READER=stored",
+            retryable=False,
+            kind="unsupported_input",
+        )
+    if isinstance(e, TimeoutError) or "timeout" in low or "timed out" in low:
+        return LLMProviderError(f"the provider timed out ({name})", retryable=True, kind="timeout")
+    if status is not None:
+        retry = status in (408, 409, 429) or status >= 500
+        return LLMProviderError(
+            f"provider error HTTP {status}: {text}", retryable=retry, kind=f"http_{status}"
+        )
+    if isinstance(e, ConnectionError | OSError) or "connect" in low:
+        return LLMProviderError(f"cannot reach the provider ({name})", retryable=True, kind="connection")
+    return LLMProviderError(f"provider call failed ({name}: {text})", retryable=False, kind="error")
 
 
 @dataclass
@@ -75,6 +120,13 @@ class BaseLLM:
                 self._record(rec, t0, ok=False, error=err)
                 log.warning("llm task=%s attempt=%d invalid: %s", task, attempt, err)
                 continue
+            except Exception as e:
+                pe = e if isinstance(e, LLMProviderError) else classify_provider_error(e)
+                self._record(rec, t0, ok=False, error=f"{pe.kind}: {pe}")
+                log.warning("llm task=%s attempt=%d provider error (%s): %s", task, attempt, pe.kind, pe)
+                if pe.retryable and attempt == 1:
+                    continue  # once, and only where asking again can help
+                raise LLMProviderError(f"{task}: {pe}", retryable=pe.retryable, kind=pe.kind) from e
             self._record(rec, t0, ok=True, usage=usage)
             log.info("llm %s task=%s attempt=%d tokens=%s", usage.model, task, attempt, usage.tokens)
             return obj, usage
@@ -88,10 +140,21 @@ class BaseLLM:
         self.__dict__.setdefault("call_log", []).append(rec)
 
     def text(self, task: str, system: str, user: str, *, context: dict | None = None) -> tuple[str, Usage]:
-        t0 = time.perf_counter()
-        out, usage = self._text(task, system, user, context or {})
-        self._record({"task": task, "attempt": 1, "images": 0, "image_bytes": 0}, t0, ok=True, usage=usage)
-        return out, usage
+        for attempt in (1, 2):
+            t0 = time.perf_counter()
+            rec = {"task": task, "attempt": attempt, "images": 0, "image_bytes": 0}
+            try:
+                out, usage = self._text(task, system, user, context or {})
+            except Exception as e:
+                pe = e if isinstance(e, LLMProviderError) else classify_provider_error(e)
+                self._record(rec, t0, ok=False, error=f"{pe.kind}: {pe}")
+                log.warning("llm task=%s attempt=%d provider error (%s): %s", task, attempt, pe.kind, pe)
+                if pe.retryable and attempt == 1:
+                    continue
+                raise LLMProviderError(f"{task}: {pe}", retryable=pe.retryable, kind=pe.kind) from e
+            self._record(rec, t0, ok=True, usage=usage)
+            return out, usage
+        raise AssertionError("unreachable")
 
 
 # ---------------------------------------------------------------------------------------------- mock
@@ -249,30 +312,46 @@ class LangChainLLM(BaseLLM):
         return content, Usage(self.name, self._tokens(msg))
 
 
-def get_llm(settings: Settings | None = None) -> BaseLLM:
+def get_llm(settings: Settings | None = None, role: str = "text") -> BaseLLM:
+    """role "text": investigate, report, summaries (TEXT_MODEL, else LLM_MODEL, else a default).
+    role "vision": reads document images, only used when DOC_READER=vision (VISION_MODEL, else LLM_MODEL, else a default).
+    """
     s = settings or get_settings()
     provider = s.llm_provider.lower()
     if provider == "mock":
         return MockLLM()
-    model = s.llm_model or DEFAULT_MODELS.get(provider)
+    if role == "vision":
+        model = s.vision_model or s.llm_model or DEFAULT_MODELS.get(provider)
+    else:
+        model = s.text_model or s.llm_model or DEFAULT_TEXT_MODELS.get(provider)
     if provider == "anthropic":
         if not s.anthropic_api_key:
             raise RuntimeError("LLM_PROVIDER=anthropic but ANTHROPIC_API_KEY is empty (set it in .env)")
         from langchain_anthropic import ChatAnthropic
 
-        return LangChainLLM(ChatAnthropic(model=model, api_key=s.anthropic_api_key), f"anthropic:{model}")
+        return LangChainLLM(
+            ChatAnthropic(model=model, api_key=s.anthropic_api_key, timeout=s.llm_timeout_seconds),
+            f"anthropic:{model}",
+        )
     if provider == "openai":
         if not s.openai_api_key:
             raise RuntimeError("LLM_PROVIDER=openai but OPENAI_API_KEY is empty (set it in .env)")
         from langchain_openai import ChatOpenAI
 
         return LangChainLLM(
-            ChatOpenAI(model=model, api_key=s.openai_api_key, temperature=0), f"openai:{model}"
+            ChatOpenAI(model=model, api_key=s.openai_api_key, temperature=0, timeout=s.llm_timeout_seconds),
+            f"openai:{model}",
         )
     if provider == "ollama":
         from langchain_ollama import ChatOllama
 
         return LangChainLLM(
-            ChatOllama(model=model, base_url=s.ollama_base_url, temperature=0), f"ollama:{model}"
+            ChatOllama(
+                model=model,
+                base_url=s.ollama_base_url,
+                temperature=0,
+                client_kwargs={"timeout": s.llm_timeout_seconds},
+            ),
+            f"ollama:{model}",
         )
     raise RuntimeError(f"Unknown LLM_PROVIDER '{provider}' (mock | anthropic | openai | ollama)")

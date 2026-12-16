@@ -320,7 +320,7 @@ def _inject(monkeypatch, text):
 
 def test_injected_ocr_text_is_fenced_and_cannot_close_the_fence(client, monkeypatch):
     llm = RecordingLLM()
-    nodes = Nodes(llm, get_settings())
+    nodes = Nodes(llm, get_settings().model_copy(update={"llm_provider": "ollama", "doc_reader": "vision"}))
     _inject(monkeypatch, INJECTION)
     _state_through(nodes, "doc_check")
     extract_prompts = [p for t, p in llm.prompts if t == "doc_extract"]
@@ -619,3 +619,205 @@ def test_provider_parse_errors_are_retried_and_logged():
     assert (first["ok"], second["ok"]) == (False, True) and "could not parse" in first["error"]
     assert second["tokens"] == 7 and second["images"] == 1 and second["image_bytes"] == 10
     assert second["seconds"] >= 0
+
+
+# ------------------------------------------------------------------------------------------ provider errors never crash a run
+class Boom(BaseLLM):
+    """A provider whose every call raises `exc` (counts the calls, so retries can be checked)."""
+
+    name = "boom"
+
+    def __init__(self, exc):
+        self.exc, self.calls = exc, 0
+
+    def _structured(self, task, schema, system, user, context, images):
+        self.calls += 1
+        raise self.exc
+
+    def _text(self, task, system, user, context):
+        self.calls += 1
+        raise self.exc
+
+
+def _multimodal_400():
+    from ollama import ResponseError
+
+    return ResponseError("model does not support multimodal requests", 400)
+
+
+def _timeout():
+    import httpx
+
+    return httpx.ReadTimeout("timed out")
+
+
+def _refused():
+    import httpx
+
+    return httpx.ConnectError("[Errno 111] Connection refused")
+
+
+def test_400_unsupported_input_is_not_retried_and_says_why():
+    from app.agent.llm import LLMProviderError
+
+    llm = Boom(_multimodal_400())
+    with pytest.raises(LLMProviderError) as ei:
+        llm.structured("doc_extract", DocExtraction, "s", "u", images=[("image/png", b"x")])
+    assert llm.calls == 1 and ei.value.kind == "unsupported_input" and not ei.value.retryable
+    assert "does not accept images" in str(ei.value) and "DOC_READER=stored" in str(ei.value)
+    assert isinstance(ei.value, LLMOutputError)  # the steps that handle bad output handle this too
+
+
+@pytest.mark.parametrize(
+    ("make", "kind"), [(_refused, "connection"), (_timeout, "timeout")], ids=["connection refused", "timeout"]
+)
+def test_connection_errors_and_timeouts_are_retried_once_then_reported(make, kind):
+    from app.agent.llm import LLMProviderError
+
+    llm = Boom(make())
+    with pytest.raises(LLMProviderError) as ei:
+        llm.structured("investigate", Verdict, "s", "u")
+    assert llm.calls == 2 and ei.value.kind == kind  # one retry, no more
+    llm = Boom(make())
+    with pytest.raises(LLMProviderError):
+        llm.text("report", "s", "u")
+    assert llm.calls == 2
+
+
+def test_a_transient_failure_is_recovered_by_the_retry():
+    class Once(MockLLM):
+        def __init__(self):
+            self.n = 0
+
+        def _structured(self, task, schema, system, user, context, images):
+            self.n += 1
+            if self.n == 1:
+                raise _refused()
+            return super()._structured(task, schema, system, user, context, images)
+
+    llm = Once()
+    out, _ = llm.structured("doc_extract", DocExtraction, "s", "u", context={"ocr_fields": []})
+    assert llm.n == 2 and isinstance(out, DocExtraction)
+    assert [c["ok"] for c in llm.call_log] == [False, True]
+
+
+def test_http_5xx_is_retried_and_other_4xx_is_not():
+    from ollama import ResponseError
+
+    from app.agent.llm import LLMProviderError
+
+    for status, calls in ((503, 2), (404, 1), (401, 1)):
+        llm = Boom(ResponseError("x", status))
+        with pytest.raises(LLMProviderError):
+            llm.structured("investigate", Verdict, "s", "u")
+        assert llm.calls == calls, status
+
+
+@pytest.fixture
+def real_provider_settings(client, monkeypatch):
+    """Settings as with a real provider, DOC_READER=vision (the failing stand-in LLMs replace the provider)."""
+    st = get_settings()
+    monkeypatch.setattr(st, "llm_provider", "ollama")
+    monkeypatch.setattr(st, "doc_reader", "vision")
+    return st
+
+
+@pytest.mark.parametrize(
+    "make", [_multimodal_400, _refused, _timeout], ids=["400 multimodal", "refused", "timeout"]
+)
+def test_a_provider_error_fails_the_steps_but_not_the_run_and_a_person_decides(real_provider_settings, make):
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    llm = Boom(make())
+    graph = G.build_graph(llm, saver=InMemorySaver())
+    steps, interrupt_seen = [], False
+    for ev in G._events(graph, {"claim_id": EXAMPLE, "trace": []}, f"boom-{make.__name__}"):
+        if ev["type"] == "step":
+            steps += ev["update"].get("trace", [])
+        else:
+            interrupt_seen = True  # the approval floor: no verdict, so a person must decide
+    by = {s["node"]: s for s in steps}
+    assert by["doc_check"]["status"] == "failed" and "stored OCR" in by["doc_check"]["summary"]
+    assert by["investigate"]["status"] == "failed" and "No valid verdict" in by["investigate"]["summary"]
+    assert interrupt_seen
+    st = graph.get_state({"configurable": {"thread_id": f"boom-{make.__name__}"}})
+    assert st.values["verdict"] is None and st.values["doc_findings"]["documents"]  # stored OCR still used
+    decision = {"decision": "reject", "comment": "checked by hand", "user": "tester"}
+    for ev in G._events(graph, G.Command(resume=decision), f"boom-{make.__name__}"):
+        if ev["type"] == "step":
+            steps += ev["update"].get("trace", [])
+    final = {s["node"]: s for s in steps}["report"]
+    assert final["status"] == "failed" and "template" in final["summary"]  # report falls back, run completes
+    assert dict(graph.get_state({"configurable": {"thread_id": f"boom-{make.__name__}"}}).values)["report"]
+
+
+def test_a_provider_error_through_the_api_marks_the_run_waiting_not_failed(
+    client, real_provider_settings, monkeypatch
+):
+    monkeypatch.setattr(G, "get_llm", lambda s=None, role="text": Boom(_multimodal_400()))
+    r = client.post(f"/api/claims/{EXAMPLE}/investigate")
+    assert r.status_code in (200, 202)
+    run_id = r.json()["run_id"]
+    for _ in range(120):
+        run = client.get(f"/api/runs/{run_id}").json()
+        if run["status"] not in ("queued", "running"):
+            break
+        time.sleep(0.5)
+    assert run["status"] == "waiting_for_approval"  # not "failed": the approval floor sends it to a person
+    assert client.get("/api/health").status_code == 200
+
+
+# ------------------------------------------------------------------------------------------ DOC_READER / per-step models
+def test_doc_reader_stored_sends_no_image_and_no_ocr_text_to_any_model(client, monkeypatch):
+    st = get_settings()
+    monkeypatch.setattr(st, "llm_provider", "ollama")
+    monkeypatch.setattr(st, "doc_reader", "stored")
+    boom = Boom(_multimodal_400())  # would fail loudly if it were ever called for the documents
+    out = Nodes(boom, st).doc_check({**_state_through(Nodes(MockLLM(), st), "enrich")})
+    ref = Nodes(MockLLM(), get_settings().model_copy(update={"llm_provider": "mock"})).doc_check(
+        _state_through(Nodes(MockLLM(), st), "enrich")
+    )
+    assert boom.calls == 0
+    assert out["trace"][0]["status"] == "ok" and "[doc reader: stored]" in out["trace"][0]["summary"]
+    assert out["doc_findings"]["summary"] == ref["doc_findings"]["summary"]  # same result as the mock
+
+
+def test_doc_reader_vision_sends_images_to_the_vision_model_only(client, monkeypatch):
+    st = get_settings()
+    monkeypatch.setattr(st, "llm_provider", "ollama")
+    monkeypatch.setattr(st, "doc_reader", "vision")
+    vision, text = RecordingLLM(), Boom(_refused())
+    Nodes(text, st, vision).doc_check(_state_through(Nodes(MockLLM(), st), "enrich"))
+    assert text.calls == 0 and any(t == "doc_extract" for t, _ in vision.prompts)
+
+
+def test_doc_reader_tesseract_missing_falls_back_to_stored_and_says_so(client, monkeypatch):
+    import app.agent.nodes as N
+
+    st = get_settings()
+    monkeypatch.setattr(st, "llm_provider", "ollama")
+    monkeypatch.setattr(st, "doc_reader", "tesseract")
+    monkeypatch.setattr("shutil.which", lambda _name: None)
+    text = RecordingLLM()
+    out = N.Nodes(text, st).doc_check(_state_through(N.Nodes(MockLLM(), st), "enrich"))
+    assert not text.prompts  # nothing to read, nothing sent
+    assert any("Tesseract is not installed" in (d["note"] or "") for d in out["doc_findings"]["documents"])
+
+
+def test_models_are_chosen_per_step_with_llm_model_as_the_fallback():
+    s = Settings(llm_provider="ollama", text_model="qwen2.5:3b", vision_model="llava:7b", llm_model="other")
+    assert get_llm(s, "text").name == "ollama:qwen2.5:3b" and get_llm(s, "vision").name == "ollama:llava:7b"
+    s = Settings(llm_provider="ollama", llm_model="llama3.1:8b")  # LLM_MODEL still works for both
+    assert (
+        get_llm(s, "text").name == "ollama:llama3.1:8b" and get_llm(s, "vision").name == "ollama:llama3.1:8b"
+    )
+    s = Settings(llm_provider="ollama")  # defaults: a text model for text, a vision model for images
+    assert (
+        get_llm(s, "text").name == "ollama:llama3.2" and get_llm(s, "vision").name == "ollama:llama3.2-vision"
+    )
+    assert (
+        Settings().doc_reader == "stored"
+        and Settings(llm_provider="mock", doc_reader="vision").doc_reader_mode == "stored"
+    )
+    with pytest.raises(ValueError, match="DOC_READER"):
+        _ = Settings(llm_provider="ollama", doc_reader="bogus").doc_reader_mode

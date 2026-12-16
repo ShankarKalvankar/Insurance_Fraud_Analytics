@@ -38,8 +38,8 @@ The agent graph: `score -> (cleared? stop) -> enrich -> doc_check -> investigate
 ```
 backend/app/{ml,agent,routers,services}   scoring, agent, API
 backend/scripts                           ingest, train, score, metrics, checks (repro, bench, gap analysis, real-LLM check)
-backend/tests                             154 tests (pytest)
-frontend/src                              pages, components, 60 tests (vitest)
+backend/tests                             169 tests (pytest)
+frontend/src                              pages, components, 61 tests (vitest)
 Data/ (input, never written)   var/ (generated, git-ignored)   .env (secrets, git-ignored)
 ```
 
@@ -63,16 +63,28 @@ Other targets: `make test`, `make lint`, `make metrics` (print the tables below)
 
 ### Switching the LLM provider
 
-`LLM_PROVIDER` in `.env` (default `mock`: deterministic, offline, no key; an amber banner shows in the UI while it is active).
+`LLM_PROVIDER` in `.env` (default `mock`: deterministic, offline, no key).
 
 | Provider | `.env` |
 |---|---|
 | `mock` | nothing |
 | `anthropic` | `LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY=...` (default model `claude-sonnet-5-5`, change with `LLM_MODEL`) |
 | `openai` | `LLM_PROVIDER=openai`, `OPENAI_API_KEY=...` (default `gpt-4o`) |
-| `ollama` | `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL=http://localhost:11434`, `LLM_MODEL=llama3.2-vision` (needs a vision model) |
+| `ollama` | `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL=http://localhost:11434`, `TEXT_MODEL=qwen2.5:3b` (text is enough; add `DOC_READER=vision` and `VISION_MODEL=llama3.2-vision` only to read images) |
 
-Restart the API after changing `.env`. Set `REDACT_NAMES=true` to replace person names with placeholders before text goes to an external model. Keys live in `.env` only. `make llm-check` runs one investigation with the configured provider next to the mock run and prints latency, tokens, schema failures and what the vision step received.
+**Settings are per step.** `TEXT_MODEL` is used by *investigate* and *report* (and the claim summaries); `VISION_MODEL` is used by *doc_check* only when `DOC_READER=vision`; `LLM_MODEL` is the fallback for both. `DOC_READER` says how documents are read:
+
+| `DOC_READER` | What happens in doc_check | Needs |
+|---|---|---|
+| `stored` (default) | The OCR fields already stored with each document are compared with the claim, as the mock does. **No image and no OCR text is sent to any model.** | nothing (works with a text-only model) |
+| `tesseract` | Page images are OCR'd locally with the `tesseract` program; the text model reads that text. If Tesseract is not installed the step falls back to the stored OCR and says so. | `tesseract` installed (not installed here) |
+| `vision` | Page images go to `VISION_MODEL`. | a model that accepts images |
+
+Uploaded documents have no stored OCR, so with `DOC_READER=stored` they are shown as *not checked*; set `DOC_READER=vision` to read them.
+
+**A provider error never crashes a run.** Any provider failure (HTTP 4xx/5xx, connection refused, timeout, input the model does not support such as an image sent to a text-only model) is caught. A timeout, refused connection, 429 or 5xx is retried once; a 4xx such as *"model does not support multimodal requests"* is not (asking again cannot help). The step is then marked **failed** with the reason, the run continues (doc_check falls back to the stored OCR, report falls back to the template), and because no verdict exists the approval floor sends the claim to a person. Temperature stays 0 on ollama and openai, and the schema checks, evidence check, prompt-injection fencing and approval floor are unchanged. `LLM_TIMEOUT_SECONDS` (default 120) bounds one call.
+
+Restart the API after changing `.env`. Set `REDACT_NAMES=true` to replace person names with placeholders before text goes to an external model. Keys live in `.env` only. `make llm-check` runs one investigation with the configured provider next to the mock run and prints, per step, the model and the document reader used, plus latency, tokens, schema failures and what the vision step received (`--text-model`, `--vision-model` and `--doc-reader` override `.env` for one run).
 
 ## 5-minute demo (DEMO-CLM-011549)
 
@@ -109,7 +121,7 @@ The **Upload** page (top bar) scores claims that are not in the warehouse, with 
 ### Reading uploaded documents (a limit you should know)
 
 - **With `LLM_PROVIDER=mock` (the default) uploaded documents are NOT read.** They are stored and shown, marked *"Documents uploaded, not checked (mock provider)"* in the panel, in the summary and in the agent trace. (The warehouse demo documents have stored OCR, so the mock can still compare those; uploads have none, and the mock never looks at images.)
-- **To read them for real:** put a key in `.env` (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) or run Ollama with a vision model, set `LLM_PROVIDER=anthropic|openai|ollama` (and `LLM_MODEL` if you want another vision-capable model), and restart the API. New uploads are then checked in the background (patient name, dates, bill total vs the claimed amount; low-confidence reads show as *uncertain*, never as mismatches). Documents uploaded earlier are checked when you press **Investigate**. Run `make llm-check` first for a one-claim trial. This real path is tested with a stand-in vision model only: no real provider has been run yet.
+- **To read them for real:** put a key in `.env` (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) or run Ollama with a vision model, set `LLM_PROVIDER=anthropic|openai|ollama`, `DOC_READER=vision` and `VISION_MODEL` (a model that accepts images), and restart the API. New uploads are then checked in the background (patient name, dates, bill total vs the claimed amount; low-confidence reads show as *uncertain*, never as mismatches). Documents uploaded earlier are checked when you press **Investigate**. Run `make llm-check` first for a one-claim trial. This real path is tested with a stand-in vision model only: no real provider has been run yet.
 - **Tesseract as a fallback?** Not a light option on this server: Tesseract is a system program (`apt install tesseract-ocr`, needs root) and `pytesseract` is only a wrapper; there is no sudo here. A pure-pip alternative is RapidOCR on the `onnxruntime` that is already installed (about 15 MB of models), but plain OCR gives text, not fields, so the bill total, name and dates would have to be found with patterns, which is less reliable than the vision model. Nothing was installed; say so if you want it.
 
 ## Measured metrics

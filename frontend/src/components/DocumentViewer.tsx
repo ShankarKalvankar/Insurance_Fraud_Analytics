@@ -57,7 +57,7 @@ export default function DocumentViewer({ data }: { data: DocsResponse }) {
   const { summary, mismatches } = data
 
   if (!docs.length) return <p className="text-sm text-slate-500">No documents were uploaded for this claim.</p>
-  const unchecked = doc.check_status === 'not_checked_mock'
+  const unchecked = (doc.check_status === 'not_checked_mock' || doc.check_status === 'not_checked')
   return (
     <div className="space-y-3">
       {data.notice && (

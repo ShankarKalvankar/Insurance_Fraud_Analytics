@@ -18,3 +18,30 @@ def render_pages(
                 out.append(("image/png", page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom)).tobytes("png")))
         return out
     return [(mime or "image/png", path.read_bytes())]
+
+
+def tesseract_available() -> bool:
+    import shutil
+
+    return shutil.which("tesseract") is not None
+
+
+def ocr_text(images: list[tuple[str, bytes]], timeout: float = 60.0) -> str:
+    """Plain text of page images with the `tesseract` program (a system package; nothing here installs it).
+    Raises RuntimeError if the program is missing or fails."""
+    import shutil
+    import subprocess
+
+    exe = shutil.which("tesseract")
+    if exe is None:
+        raise RuntimeError("Tesseract is not installed")
+    parts = []
+    for _, img in images:
+        try:
+            r = subprocess.run(
+                [exe, "stdin", "stdout"], input=img, capture_output=True, timeout=timeout, check=True
+            )
+        except (subprocess.SubprocessError, OSError) as e:
+            raise RuntimeError(f"Tesseract failed ({type(e).__name__})") from e
+        parts.append(r.stdout.decode("utf-8", "replace"))
+    return "\n".join(parts)

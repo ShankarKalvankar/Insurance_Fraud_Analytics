@@ -886,7 +886,15 @@ class VisionStub(MockLLM):
         ), Usage("stub-vision", 123)
 
 
-def test_with_a_vision_provider_the_documents_are_read_and_compared(client):
+@pytest.fixture
+def vision_reader(monkeypatch):
+    """Settings as with a real provider and DOC_READER=vision (the stub LLMs below stand in for the provider)."""
+    st = get_settings()
+    monkeypatch.setattr(st, "llm_provider", "ollama")
+    monkeypatch.setattr(st, "doc_reader", "vision")
+
+
+def test_with_a_vision_provider_the_documents_are_read_and_compared(client, vision_reader):
     single(client, "DOC-REAL", [("documents", ("bill.pdf", pdf(), "application/pdf"))])
     stub = VisionStub()
     out = US.run_document_checks("DOC-REAL", llm=stub, force=True)
@@ -913,7 +921,7 @@ def test_with_a_vision_provider_the_documents_are_read_and_compared(client):
     assert any("document mismatch" in c for c in s["check_next"])
 
 
-def test_a_failing_vision_provider_is_reported_not_hidden(client):
+def test_a_failing_vision_provider_is_reported_not_hidden(client, vision_reader):
     class Broken(MockLLM):
         name = "broken"
 
@@ -997,7 +1005,7 @@ def test_the_agent_says_documents_were_not_checked_with_the_mock(client):
         wait_run(client, run["run_id"], ("completed", "failed"))
 
 
-def test_agent_with_a_vision_provider_uses_the_stored_document_findings(client):
+def test_agent_with_a_vision_provider_uses_the_stored_document_findings(client, vision_reader):
     from app.agent.nodes import Nodes
 
     single(client, "DOC-AGENT2", [("documents", ("bill.pdf", pdf(), "application/pdf"))])
@@ -1052,3 +1060,25 @@ def test_claims_page_is_filtered_sorted_and_paginated_in_sql(client):
     }
     assert sum(by_band.values()) == 7 == r["high"] + r["medium"] + r["low"]
     assert by_band == {"High": r["high"], "Medium": r["medium"], "Low": r["low"]}
+
+
+def test_real_provider_with_doc_reader_stored_does_not_read_uploaded_files(client, monkeypatch):
+    st = get_settings()
+    monkeypatch.setattr(st, "llm_provider", "ollama")
+    monkeypatch.setattr(st, "doc_reader", "stored")
+    single(client, "DOC-STORED", [("documents", ("bill.png", png(), "image/png"))])
+
+    class Boom(MockLLM):
+        name = "boom"
+        calls = 0
+
+        def _structured(self, *a, **k):
+            Boom.calls += 1
+            raise AssertionError("no model may be called when DOC_READER=stored")
+
+    boom = Boom()
+    out = US.run_document_checks("DOC-STORED", llm=boom, force=True)
+    assert out == {"checked": 0, "failed": 0, "not_checked": 1} and Boom.calls == 0
+    docs = client.get("/api/claims/DOC-STORED/documents").json()
+    assert docs["documents"][0]["check_status"] == "not_checked" and docs["not_checked"] is True
+    assert "DOC_READER=stored" in docs["notice"]

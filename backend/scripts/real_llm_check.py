@@ -1,9 +1,13 @@
 """One investigation with a real LLM provider, next to the mock run of the same claim.
 
-    python backend/scripts/real_llm_check.py [--claim DEMO-CLM-011549] [--provider anthropic|openai|ollama] [--model NAME]
+    python backend/scripts/real_llm_check.py [--claim DEMO-CLM-011549] [--provider anthropic|openai|ollama]
+        [--text-model NAME] [--vision-model NAME] [--doc-reader stored|tesseract|vision] [--model NAME]
 
 The provider and key come from .env (LLM_PROVIDER / ANTHROPIC_API_KEY / OPENAI_API_KEY / OLLAMA_BASE_URL) unless
---provider is given. Both runs use an in-memory checkpointer and nothing is written to the app database, so the demo
+--provider is given. Models and the document reader are per step: TEXT_MODEL (investigate, report), VISION_MODEL (only
+with DOC_READER=vision) and DOC_READER (stored | tesseract | vision, default stored: no image goes to any model);
+LLM_MODEL (--model) is the fallback for both models. Each flag overrides the matching .env value. The output shows
+the model and the document reader used by every step. Both runs use an in-memory checkpointer and nothing is written to the app database, so the demo
 state stays clean. The run pauses at the human-approval step like any other; this script approves it with a fixed
 comment so the report gets written. Prints: the node-by-node trace, latency, tokens, schema failures, what was sent to
 the vision step, the verdict, and the report, then a side-by-side comparison with the mock. Full text goes to
@@ -20,14 +24,31 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def use_provider(provider: str, model: str | None):
+def use_provider(provider: str, model: str | None, **extra: str | None):
+    """Set the provider (and optional per-step overrides) for this process, then reload the settings."""
     from app.config import get_settings
 
     os.environ["LLM_PROVIDER"] = provider
     if model:
         os.environ["LLM_MODEL"] = model
+    for key, value in extra.items():  # text_model, vision_model, doc_reader
+        if value:
+            os.environ[key.upper()] = value
     get_settings.cache_clear()
     return get_settings()
+
+
+def step_models(s, llm, vision) -> dict[str, str]:
+    """What each step uses: the model name, and for doc_check the reader (stored = no model, nothing sent)."""
+    if s.llm_provider.lower() == "mock":
+        return {"doc_check": "reader=stored (mock)", "investigate": "mock", "report": "mock"}
+    mode = s.doc_reader_mode
+    doc = {
+        "stored": "reader=stored (no model, no image sent)",
+        "vision": f"reader=vision model={getattr(vision or llm, 'name', '?')}",
+        "tesseract": f"reader=tesseract text model={llm.name}",
+    }[mode]
+    return {"doc_check": doc, "investigate": f"model={llm.name}", "report": f"model={llm.name}"}
 
 
 def usable(provider: str, s) -> str | None:
@@ -50,15 +71,16 @@ def usable(provider: str, s) -> str | None:
     return None
 
 
-def one_run(label: str, provider: str, model: str | None, claim: str) -> dict:
+def one_run(label: str, provider: str, model: str | None, claim: str, **extra: str | None) -> dict:
     from langgraph.checkpoint.memory import InMemorySaver
 
     from app.agent import graph as G
     from app.agent.llm import get_llm
 
-    s = use_provider(provider, model)
-    llm = get_llm(s)
-    graph = G.build_graph(llm, saver=InMemorySaver())
+    s = use_provider(provider, model, **extra)
+    llm = get_llm(s, "text")
+    vision = get_llm(s, "vision") if s.doc_reader_mode == "vision" else None
+    graph = G.build_graph(llm, saver=InMemorySaver(), vision_llm=vision)
     steps, t0 = [], time.perf_counter()
     paused = False
     for ev in G._events(graph, {"claim_id": claim, "trace": []}, f"check-{label}"):
@@ -76,7 +98,17 @@ def one_run(label: str, provider: str, model: str | None, claim: str) -> dict:
                 steps += ev["update"].get("trace", [])
     wall = time.perf_counter() - t0
     st = dict(graph.get_state({"configurable": {"thread_id": f"check-{label}"}}).values)
-    return {"label": label, "provider": provider, "llm": llm, "steps": steps, "state": st, "wall": wall}
+    return {
+        "label": label,
+        "provider": provider,
+        "llm": llm,
+        "vision": vision,
+        "steps": steps,
+        "state": st,
+        "wall": wall,
+        "models": step_models(s, llm, vision),
+        "doc_reader": s.doc_reader_mode,
+    }
 
 
 def vision_facts(run: dict) -> dict:
@@ -106,6 +138,8 @@ def summarize(run: dict) -> dict:
         "llm_seconds": round(sum(c["seconds"] for c in log), 2),
         "tokens": sum(c.get("tokens") or 0 for c in log) or None,
         "models": sorted({c["model"] for c in log if c.get("model")}),
+        "doc_reader": run["doc_reader"],
+        "model_per_step": run["models"],
         "vision": vision_facts(run),
         "failed_steps": [s["node"] for s in run["steps"] if s["status"] == "failed"],
         "risk": v.get("risk"),
@@ -129,7 +163,10 @@ def show(run: dict, out_dir: Path) -> None:
     print(f"\n=== {run['label']} run ({run['provider']}) ===")
     for s in run["steps"]:
         t = f"{seconds(s):6.2f}s"
+        used = run["models"].get(s["node"])
         print(f"  {s['node']:<12}{s['status']:<9}{t}  tokens={s.get('tokens')}  {s['summary']}")
+        if used:
+            print(f"  {'':<12}{'':<9}{'':<7}  uses: {used}")
     v = run["state"].get("verdict") or {}
     print(
         f"\n  verdict: risk={v.get('risk')} confidence={v.get('confidence')} action={v.get('recommended_action')}"
@@ -149,8 +186,18 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--claim", default="DEMO-CLM-011549")
     ap.add_argument("--provider")
-    ap.add_argument("--model")
+    ap.add_argument("--model", help="LLM_MODEL: fallback for --text-model and --vision-model")
+    ap.add_argument("--text-model", help="TEXT_MODEL: investigate and report")
+    ap.add_argument(
+        "--vision-model", help="VISION_MODEL: reads document images (only with --doc-reader vision)"
+    )
+    ap.add_argument(
+        "--doc-reader",
+        choices=["stored", "tesseract", "vision"],
+        help="DOC_READER (default: .env, else stored)",
+    )
     a = ap.parse_args()
+    per_step = {"text_model": a.text_model, "vision_model": a.vision_model, "doc_reader": a.doc_reader}
     from app.config import get_settings
 
     provider = (a.provider or get_settings().llm_provider).lower()
@@ -163,12 +210,17 @@ def main() -> int:
             "Set LLM_PROVIDER and the key in .env, or pass --provider anthropic|openai|ollama."
         )
         return 2
-    s = use_provider(provider, a.model)
+    s = use_provider(provider, a.model, **per_step)
+    print(
+        f"\nprovider={provider}  text model={s.text_model or s.llm_model or '(default)'}  "
+        f"vision model={s.vision_model or s.llm_model or '(default)'} (used only with DOC_READER=vision)  "
+        f"doc reader={s.doc_reader_mode}"
+    )
     why = usable(provider, s)
     if why:
         print(f"\nCannot run the {provider} check: {why}. Nothing was sent anywhere.")
         return 2
-    real = one_run(provider, provider, a.model, a.claim)
+    real = one_run(provider, provider, a.model, a.claim, **per_step)
     show(real, out_dir)
     sm, sr = summarize(mock), summarize(real)
     print("\n=== comparison ===")
