@@ -1,7 +1,23 @@
 const TOKEN_KEY = 'fraud.token'
 
-export const getToken = () => localStorage.getItem(TOKEN_KEY)
-export const setToken = (t: string | null) => (t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY))
+const stores = (): Storage[] => {
+  const out: Storage[] = []
+  for (const k of ['localStorage', 'sessionStorage'] as const) {
+    try { out.push(window[k]) } catch { /* storage blocked in this browser */ }
+  }
+  return out
+}
+export const getToken = (): string | null => {
+  for (const st of stores()) {
+    try { const t = st.getItem(TOKEN_KEY); if (t) return t } catch { /* ignore */ }
+  }
+  return null
+}
+export const setToken = (t: string | null) => {
+  for (const st of stores()) {
+    try { if (t) st.setItem(TOKEN_KEY, t); else st.removeItem(TOKEN_KEY) } catch { /* ignore */ }
+  }
+}
 
 export class ApiError extends Error {
   status: number
@@ -23,7 +39,9 @@ export const authHeaders = (): Record<string, string> => {
 }
 
 /** Token missing/expired: clear it and send the user back to the login page. */
-export function handleUnauthorized() {
+export function handleUnauthorized(sentToken?: string | null) {
+  // A stale request (e.g. from another tab still holding an old token) must not sign out a newer, valid login.
+  if (sentToken !== undefined && getToken() !== sentToken) return
   setToken(null)
   onUnauthorized()
 }
@@ -40,7 +58,12 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   } catch {
     throw new ApiError(0, 'Cannot reach the API. Is the backend running on port 8000?')
   }
-  if (res.status === 401 && path !== '/auth/login') handleUnauthorized()
+  if (res.status === 401 && path !== '/auth/login') {
+    let why = ''
+    try { why = String((await res.clone().json()).detail ?? '') } catch { /* not JSON */ }
+    try { sessionStorage.setItem('fraud.signout', `${path}: ${why || 'unauthorized'} (token sent: ${token ? 'yes' : 'no'})`) } catch { /* ignore */ }
+    handleUnauthorized(token)
+  }
   if (!res.ok) {
     let msg = res.statusText
     let parsed: unknown

@@ -20,17 +20,33 @@ function mount(path: string) {
 const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }))
 
 describe('login flow', () => {
+  it('keeps a saved login when the page is loaded again (also under StrictMode)', async () => {
+    localStorage.setItem('fraud.token', 'SAVED')
+    const fetchMock = vi.fn((_u: string, _i?: RequestInit) => json({ detail: 'x' }, 500))
+    vi.stubGlobal('fetch', fetchMock)
+    const { StrictMode } = await import('react')
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <StrictMode><QueryClientProvider client={qc}><MemoryRouter initialEntries={['/']}><AuthProvider><App /></AuthProvider></MemoryRouter></QueryClientProvider></StrictMode>,
+    )
+    expect(await screen.findByText('Overview', { selector: 'a' })).toBeInTheDocument()
+    expect(localStorage.getItem('fraud.token')).toBe('SAVED')
+    expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/auth/logout'))).toBe(false)
+  })
+
   beforeEach(() => localStorage.clear())
   afterEach(() => vi.unstubAllGlobals())
 
-  it('sends an anonymous visitor to the login page', () => {
+  it('sends an anonymous visitor to the login page', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => json({ detail: 'Missing bearer token' }, 401)))
     mount('/claims?risk=High')
-    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument()
   })
 
   it('shows the server error for a wrong password and keeps the user on the page', async () => {
     vi.stubGlobal('fetch', vi.fn(() => json({ detail: 'Invalid credentials' }, 401)))
     mount('/login')
+    await screen.findByLabelText('Username')
     await userEvent.type(screen.getByLabelText('Username'), 'analyst')
     await userEvent.type(screen.getByLabelText('Password'), 'nope')
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
@@ -42,6 +58,7 @@ describe('login flow', () => {
     const fetchMock = vi.fn((url: string, _init?: RequestInit) => (url.endsWith('/auth/login') ? json({ access_token: 'T0K' }) : json({ detail: 'x' }, 500)))
     vi.stubGlobal('fetch', fetchMock)
     mount('/login')
+    await screen.findByLabelText('Username')
     await userEvent.type(screen.getByLabelText('Username'), 'analyst')
     await userEvent.type(screen.getByLabelText('Password'), 'right')
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))

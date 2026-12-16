@@ -1,4 +1,4 @@
-import { ApiError, authHeaders, handleUnauthorized } from './api'
+import { ApiError, authHeaders, getToken, handleUnauthorized } from './api'
 import type { RunStep } from './types'
 
 export type StreamEnd = 'waiting_for_approval' | 'done' | 'timeout'
@@ -38,11 +38,12 @@ export async function streamRun(
   onStep: (s: RunStep) => void,
   signal: AbortSignal,
 ): Promise<StreamEnd> {
+  const sent = getToken()
   const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/stream?after=${after}`, {
     headers: { ...authHeaders(), Accept: 'text/event-stream' },
     signal,
   })
-  if (res.status === 401) handleUnauthorized()
+  if (res.status === 401) handleUnauthorized(sent)
   if (!res.ok || !res.body) throw new ApiError(res.status, `Could not open the run stream (${res.status})`)
   const reader = res.body.getReader()
   const dec = new TextDecoder()

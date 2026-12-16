@@ -356,3 +356,17 @@ def test_threshold_sweep_needs_login(client):
     from app.main import app
 
     assert TestClient(app).get("/api/model/threshold-sweep").status_code == 401
+
+
+def test_sign_in_cookie_keeps_you_signed_in_without_the_bearer_token(client):
+    saved = client.headers.pop("Authorization")
+    try:
+        r = client.post("/api/auth/login", json={"username": "tester", "password": "pw-test"})
+        cookie = r.headers["set-cookie"]
+        assert "fraud_session" in cookie and "HttpOnly" in cookie
+        assert client.get("/api/me").json() == {"username": "tester"}  # cookie only, no Bearer header
+        client.post("/api/auth/logout")
+        assert client.get("/api/me").status_code == 401
+    finally:
+        client.headers["Authorization"] = saved
+        client.cookies.clear()

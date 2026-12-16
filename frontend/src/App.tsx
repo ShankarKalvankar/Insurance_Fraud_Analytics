@@ -1,4 +1,5 @@
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { useEffect } from 'react'
+import { Navigate, useNavigate, Route, Routes, useLocation } from 'react-router-dom'
 import Layout from './components/Layout'
 import { useAuth } from './lib/authContext'
 import Alerts from './pages/Alerts'
@@ -20,7 +21,15 @@ function Protected({ children }: { children: React.ReactNode }) {
   return <>{children}</>
 }
 
+// A page refresh always lands on the Overview (the login stays saved), instead of the login page or a deep link.
+const FIRST_LOAD_PATH = typeof window !== 'undefined' ? window.location.pathname : '/'
+const isReload = typeof performance !== 'undefined' && performance.getEntriesByType?.('navigation').some((n) => (n as PerformanceNavigationTiming).type === 'reload')
+
 export default function App() {
+  const nav = useNavigate()
+  useEffect(() => {
+    if (isReload && FIRST_LOAD_PATH !== '/' && FIRST_LOAD_PATH !== '/login') nav('/', { replace: true })
+  }, [nav])
   return (
     <Routes>
       <Route path="/login" element={<Login />} />

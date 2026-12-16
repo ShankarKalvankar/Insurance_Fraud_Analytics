@@ -4,7 +4,7 @@ import hmac
 from datetime import UTC, datetime, timedelta
 
 import jwt
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .config import get_settings
@@ -42,10 +42,15 @@ def check_credentials(username: str, password: str) -> bool:
     return ok_u and ok_p
 
 
-def current_user(cred: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
-    if cred is None:
+SESSION_COOKIE = "fraud_session"
+
+
+def current_user(request: Request, cred: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
+    """The Bearer token, or else the sign-in cookie (so a page refresh keeps you signed in)."""
+    token = cred.credentials if cred is not None else request.cookies.get(SESSION_COOKIE)
+    if token is None:
         raise HTTPException(401, "Missing bearer token")
     try:
-        return jwt.decode(cred.credentials, get_settings().jwt_secret, algorithms=["HS256"])["sub"]
+        return jwt.decode(token, get_settings().jwt_secret, algorithms=["HS256"])["sub"]
     except jwt.PyJWTError as e:
         raise HTTPException(401, "Invalid or expired token") from e

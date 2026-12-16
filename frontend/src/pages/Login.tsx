@@ -10,6 +10,7 @@ export default function Login() {
   const [pw, setPw] = useState('')
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [why] = useState(() => { try { return sessionStorage.getItem('fraud.signout') } catch { return null } })
 
   if (authed) return <Navigate to={from} replace />
 
@@ -32,6 +33,7 @@ export default function Login() {
       <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
         <h1 className="text-lg font-semibold">Fraud Analytics</h1>
         <p className="text-xs text-slate-500">Analyst sign-in. Demo platform on synthetic data.</p>
+        {why && <p className="rounded bg-amber-100 p-2 text-xs text-amber-900">Signed out because the API said: {why}</p>}
         <label className="block text-sm">
           Username
           <input autoFocus autoComplete="username" value={user} onChange={(e) => setUser(e.target.value)}
