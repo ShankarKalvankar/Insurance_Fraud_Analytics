@@ -167,6 +167,23 @@ def show(run: dict, out_dir: Path) -> None:
         print(f"  {s['node']:<12}{s['status']:<9}{t}  tokens={s.get('tokens')}  {s['summary']}")
         if used:
             print(f"  {'':<12}{'':<9}{'':<7}  uses: {used}")
+    tries = [c for c in getattr(run["llm"], "call_log", []) if c["task"] == "report_summary"]
+    if tries:
+        ok = [c for c in tries if c["ok"]]
+        how = (
+            "passed the validator on the FIRST try"
+            if ok and ok[0]["attempt"] == 1
+            else (
+                "passed the validator AFTER THE RETRY"
+                if ok
+                else "FAILED the validator twice: the report is the template alone"
+            )
+        )
+        print(f"  report summary: {how}")
+        for c in tries:
+            print(
+                f"    attempt {c['attempt']}: {'accepted' if c['ok'] else 'rejected: ' + str(c['error'])}  ({c['seconds']}s)"
+            )
     v = run["state"].get("verdict") or {}
     print(
         f"\n  verdict: risk={v.get('risk')} confidence={v.get('confidence')} action={v.get('recommended_action')}"
