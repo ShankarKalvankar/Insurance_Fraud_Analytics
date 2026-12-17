@@ -20,6 +20,7 @@ from .llm import BaseLLM, LLMOutputError, LLMProviderError, MockLLM, render_repo
 from .report_check import (
     check_narrative,
     check_verdict,
+    dedupe_reasons,
     doc_fact_lists,
     ml_score_text,
     round_floats,
@@ -512,12 +513,13 @@ class Nodes:
         )
         user = self._prep(
             f"Claim {state['claim_id']}. Band {state.get('risk_band')}, hybrid {state.get('hybrid_score')}, "
-            f"rules {state.get('rule_score')}, ML {state.get('ml_score')}.\n"
+            f"rules {state.get('rule_score')}.\n"
             f"Evidence catalogue (cite ids only from this list):\n{listing}\n\n"
             "Return a verdict: risk (low|medium|high), confidence 0-1, reasons, evidence (ids), recommended_action "
             "(clear|request_documents|hold|refer_to_siu) and a short summary. Do not cite anything outside the catalogue. "
-            "Wording rules: use only numbers that appear above, rounded to at most 2 decimals; write no currency symbol; "
-            "the ML score is a ranking score, not a probability of fraud, so describe it neutrally; say a claim is "
+            "Wording rules: copy facts from the list above; do not evaluate or describe any score as high or low; use "
+            "only numbers that appear above, rounded to at most 2 decimals; write no currency symbol; when you "
+            f"mention the ML score copy this sentence exactly: \"{ml_score_text(state.get('ml_score'))}\"; say a claim is "
             "flagged or needs review, never that it is fraudulent or that fraud is proven; a low-confidence or "
             "uncertain document field is not a mismatch.",
             state,
@@ -526,6 +528,7 @@ class Nodes:
 
         def _validate(v: Verdict) -> None:
             seen.clear()
+            v.reasons = dedupe_reasons(v.reasons)  # the same reason twice is shown once
             check_evidence(v, cat)  # unchanged: ids must be in the catalogue
             try:
                 check_verdict(v, vctx)
@@ -635,7 +638,7 @@ class Nodes:
             "risk_band": ctx["risk_band"],
             "hybrid_score": ctx["hybrid_score"],
             "rule_score": ctx["rule_score"],
-            "ml_score": ctx["ml_score"],
+            "ml_score_sentence": ml_score_text(ctx["ml_score"]),
             "claim": ctx["claim_summary"],
             "why_flagged": ctx["reason_texts"],
             "document_findings": doc_lines,
@@ -643,8 +646,9 @@ class Nodes:
         user = self._prep(
             "Write the summary paragraph of a case report: 3 to 5 plain sentences, no headings, no lists, no code "
             "fences. Use only the facts below; copy numbers exactly or round them to at most 2 decimals. Say the "
-            "claim is flagged for review; never say fraud is proven or certain, and never write 'fraudulent'. Write no "
-            "currency symbol. The ML score is a ranking score, not a probability of fraud: describe it neutrally. Do "
+            "claim is flagged for review; never say fraud is proven or certain, and never write 'fraudulent'. Copy the "
+            "facts; do not evaluate or describe any score as high or low. Write no currency symbol. When you mention "
+            f"the ML score copy this sentence exactly: \"{ml_score_text(ctx['ml_score'])}\". Do "
             "not mention approval, rejection or any decision. For every document mismatch, name the field (for "
             "example 'bill total') or give both figures (for example 'bill total 571,500 vs claimed 850,200'). A "
             "low-confidence or uncertain field must be called 'low confidence' or 'uncertain', never a mismatch or "

@@ -1184,7 +1184,87 @@ def test_no_raw_long_decimal_reaches_a_prompt_or_the_state(client):
     assert not long.search(llm.prompts[0])
     assert st["ml_score"] == round(st["ml_score"], 3)
     assert not long.search(str(st["shap_reasons"])) and not long.search(str(st["severity"]))
+    cat = llm.prompts[0].split("Evidence catalogue")[1].split("Return a verdict")[0]
+    assert "fraud probability" not in cat.lower()
     assert (
-        "probability"
-        not in llm.prompts[0].lower().split("evidence catalogue")[1].split("return a verdict")[0]
+        f"ML ranking score: {st['ml_score']} (a ranking score, not a probability)" in cat
+    )  # the sentence to copy
+    assert "copy this sentence exactly" in llm.prompts[0] and "high or low" in llm.prompts[0]
+
+
+# ------------------------------------------------------------------------------------------- ready-made ML sentence, duplicate reasons
+ML_SENTENCE = "ML ranking score: 0.151 (a ranking score, not a probability)"
+
+
+def test_the_ready_made_ml_sentence_is_what_the_prompt_gives_the_model():
+    from app.agent.report_check import ml_score_text
+
+    assert ml_score_text(0.15093867672289027) == ML_SENTENCE
+    assert ml_score_text(None).startswith(
+        "ML ranking score: None"
+    )  # never reached: not scored claims are cleared
+
+
+def test_the_exact_ml_sentence_passes_in_the_summary_and_in_the_verdict():
+    from app.agent.report_check import check_narrative, check_verdict
+    from app.agent.schemas import ReportNarrative
+
+    summary = (
+        f"This claim is flagged for review. {ML_SENTENCE}. The bill total is 571,500 vs claimed 850,200, "
+        "and policy_number is low confidence."
     )
+    check_narrative(ReportNarrative(summary=summary), _ctx())
+    check_verdict(
+        _verdict(
+            reasons=[ML_SENTENCE, "Claim 850,200 is 2.66x the procedure norm of 320,000"], summary=summary
+        ),
+        _ctx(),
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The claim is flagged for review due to a high ML score of 0.151 and the bill total mismatch.",  # real output
+        "The claim is flagged for review because of a high ML ranking score and the bill total mismatch.",  # real output
+        f"A high {ML_SENTENCE}. The bill total differs.",  # the sentence does not excuse a judgement next to it
+        f"{ML_SENTENCE}, which is low. The bill total differs.",
+        "The ML ranking score: 0.151 (a ranking score, not a probability of fraud). The bill total differs.",  # altered
+    ],
+)
+def test_high_or_low_ml_wording_is_still_rejected_even_next_to_the_sentence(text):
+    from app.agent.report_check import check_narrative
+    from app.agent.schemas import ReportNarrative
+
+    with pytest.raises(ValueError, match="high or low|ranking score"):
+        check_narrative(ReportNarrative(summary=text), _ctx())
+
+
+def test_duplicate_reasons_are_removed_keeping_the_first_and_the_order():
+    from app.agent.report_check import dedupe_reasons
+
+    got = dedupe_reasons(
+        [
+            "The claim amount is 2.66x the procedure norm, which is a significant deviation.",
+            "The hospital is on the fraud watchlist.",
+            "the claim amount is 2.66x  the procedure norm, which is a significant deviation",
+            "The hospital is on the fraud watchlist.",
+            "A different reason.",
+        ]
+    )
+    assert got == [
+        "The claim amount is 2.66x the procedure norm, which is a significant deviation.",
+        "The hospital is on the fraud watchlist.",
+        "A different reason.",
+    ]
+
+
+def test_a_verdict_with_the_same_reason_twice_is_stored_with_it_once(client):
+    twice = {
+        **GOOD_VERDICT,
+        "reasons": [GOOD_VERDICT["reasons"][0], GOOD_VERDICT["reasons"][0], GOOD_VERDICT["reasons"][1]],
+    }
+    llm = _InvLLM([twice])
+    steps, st, _ = _run_graph(llm, "inv-dupes")
+    assert llm.calls == 1 and steps["investigate"]["status"] == "ok"  # the duplicate did not cost a retry
+    assert st["verdict"]["reasons"] == GOOD_VERDICT["reasons"]

@@ -49,9 +49,20 @@ _CLAUSE = re.compile(r"[.;!?\n,]|\band\b|\bbut\b|\bwhile\b|\bwhereas\b", re.IGNO
 
 
 def ml_score_text(x) -> str:
-    """How the ML score is described to a model: neutrally, as a ranking score. (No 'probability' in it, so a model
-    that copies this text is not tripped by the check on that word.)"""
-    return f"ML ranking score {None if x is None else round(x, 3)} (it orders claims; it is not a measure of how likely fraud is)"
+    """The ML score as a ready-made sentence for a model to copy. The check lets exactly this sentence through
+    (see `_check_common`); any other wording about the ML score is judged by the usual rules."""
+    return f"ML ranking score: {None if x is None else round(x, 3)} (a ranking score, not a probability)"
+
+
+def dedupe_reasons(reasons: list[str]) -> list[str]:
+    """Drop a reason whose text repeats an earlier one (ignoring case, spacing and a final full stop)."""
+    seen, out = set(), []
+    for r in reasons:
+        key = re.sub(r"\s+", " ", r.strip().rstrip(".")).casefold()
+        if key not in seen:
+            seen.add(key)
+            out.append(r)
+    return out
 
 
 def round_long_floats(text: str, places: int = 2) -> str:
@@ -124,6 +135,10 @@ def doc_fact_lists(df: dict) -> tuple[list[dict], list[str]]:
 def _check_common(text: str, ctx: dict, what: str) -> None:
     """Rules shared by the summary and the verdict. Raises ValueError with the reason (the model sees it)."""
     pre = f"{what}: " if what else ""
+    # The exact ready-made ML sentence is fine. It is swapped for a neutral "ML score" so that a judgement placed
+    # next to it ("a high ML ranking score: 0.151 (...)") is still seen and rejected.
+    sentence = ml_score_text(ctx.get("ml_score"))
+    text = text.replace(sentence, "ML score")
     if _FENCE.search(text):
         raise ValueError(pre + "write plain text: no code fences")
     if m := _UNSAFE.search(text):
