@@ -13,7 +13,7 @@ const NODE_LABEL: Record<string, string> = {
   score: 'Score', enrich: 'Enrich (tools)', doc_check: 'Document check', investigate: 'Investigate', approve: 'Human approval', report: 'Report',
 }
 
-type NodeState = 'pending' | 'running' | 'ok' | 'failed' | 'skipped' | 'waiting'
+type NodeState = 'pending' | 'running' | 'ok' | 'failed' | 'fallback' | 'skipped' | 'waiting'
 
 function nodeStates(steps: RunStep[], streaming: boolean, cleared: boolean): { node: string; state: NodeState; step?: RunStep }[] {
   let runningAssigned = false
@@ -34,12 +34,12 @@ function nodeStates(steps: RunStep[], streaming: boolean, cleared: boolean): { n
 }
 
 const STATE_TEXT: Record<NodeState, string> = {
-  pending: 'Pending', running: 'Running…', ok: 'Done', failed: 'Failed', skipped: 'Skipped', waiting: 'Waiting for your decision',
+  pending: 'Pending', running: 'Running…', ok: 'Done', failed: 'Failed', fallback: 'Fallback (model wording rejected)', skipped: 'Skipped', waiting: 'Waiting for your decision',
 }
 const STATE_STYLE: Record<NodeState, string> = {
-  pending: 'text-slate-500', running: 'text-sky-700', ok: 'text-emerald-700', failed: 'text-red-700', skipped: 'text-slate-500', waiting: 'text-amber-700',
+  pending: 'text-slate-500', running: 'text-sky-700', ok: 'text-emerald-700', failed: 'text-red-700', fallback: 'text-amber-700', skipped: 'text-slate-500', waiting: 'text-amber-700',
 }
-const STATE_ICON: Record<NodeState, string> = { pending: '○', running: '◔', ok: '✓', failed: '✕', skipped: '–', waiting: '⏸' }
+const STATE_ICON: Record<NodeState, string> = { pending: '○', running: '◔', ok: '✓', failed: '✕', fallback: '↺', skipped: '–', waiting: '⏸' }
 
 function seconds(s?: RunStep): string {
   if (!s?.started_at || !s.finished_at) return ''

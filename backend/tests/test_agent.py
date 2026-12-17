@@ -833,38 +833,61 @@ def _ctx(**kw):
         "ml_score": 0.151,
         "claim_summary": "PROC at H05, amount 850,200, status Submitted",
         "reason_texts": ["Claim 850,200 is 2.66x the procedure norm of 320,000 (+35)"],
-        "doc_lines": ["Bill total 571,500 vs claimed 850,200"],
+        "doc_lines": [
+            "Bill total 571,500 vs claimed 850,200",
+            "Low confidence: policy_number in Discharge summary",
+        ],
         "doc_has_findings": True,
+        "doc_mismatches": [
+            {"field": "bill_total", "names": ["bill_total", "bill total"], "figures": [571500.0, 850200.0]}
+        ],
+        "doc_uncertain": ["policy_number"],
+        "fact_texts": ["ML ranking score 0.151 (it orders claims)"],
         "verdict": {"risk": "high", "confidence": 0.85, "recommended_action": "refer_to_siu", "summary": "s"},
     }
     return {**base, **kw}
 
 
+# Each bad text below is (a shortened form of) something qwen2.5:3b really wrote in the check on DEMO-CLM-011549.
+GOOD_SUMMARY = (
+    "This claim is flagged for review: it is 2.66x the procedure norm of 320,000 (hybrid score 97.55). "
+    "The bill total is 571,500 vs claimed 850,200, and policy_number is low confidence in the discharge summary."
+)
+
+
 @pytest.mark.parametrize(
     "text,why",
     [
+        # real output: the summary talks about the policy number and never says the bill total differs
         (
-            "The ML model scored this claim 0.15093867672289027, so it is flagged. See the document mismatch.",
-            "round",
+            (
+                "The claim is flagged for review at 2.66 times the norm, and because of a policy_number "
+                "discrepancy in the discharge summary."
+            ),
+            "policy_number is low confidence",
         ),
         (
-            "The claim is 9.99x the norm, so it is flagged. See the document mismatch for the bill.",
-            "not in the data",
+            "The claim is 2.66x the norm and the documents look odd, so it is flagged for review.",
+            "name the mismatched field",
         ),
         (
-            "This is fraudulent billing. The document mismatch on the bill total is also noted here.",
-            "fraudulent",
-        ),
+            "The claim is flagged. The amount 571,500 looks low.",
+            "name the mismatched field",
+        ),  # one figure is not both
+        ("The bill total is $571,500 against 850,200, so the claim is flagged.", "currency"),
         (
-            "The claim was approved by the analyst. The document mismatch on the bill total is noted.",
-            "approv",
+            "The bill total differs from the claim, and a high ML fraud probability backs it up.",
+            "ranking score",
         ),
-        ("```md\nThe claim is flagged for review because of the document mismatch.\n```", "plain prose"),
-        (
-            "- The claim is flagged for review because it is 2.66x the norm and the bill differs.",
-            "plain prose",
-        ),
-        ("The claim is 2.66x the procedure norm, so it is flagged for review by a person.", "document"),
+        ("The bill total differs, suggesting possible fraudulent billing practices.", "fraudulent"),
+        # real output: "an ML score of 0.151, which is low" (the raw ML value only ranks claims)
+        ("The claim has an ML score of 0.151, which is low, and the bill total differs.", "high or low"),
+        ("The bill total differs; the ML score is 0.15093867672289027, so it is flagged.", "round"),
+        ("The bill total differs; the claim is 9.99x the norm, so it is flagged.", "not in the facts"),
+        ("The bill total differs. The claim was approved by the analyst.", "approv"),
+        ("```md\nThe bill total differs and the claim is flagged for review.\n```", "plain prose"),
+        ("- The bill total differs and the claim is flagged for review.", "plain prose"),
+        ("Fraud is proven by the bill total.", "proven"),
     ],
 )
 def test_report_summary_is_rejected_when_it_breaks_a_rule(text, why):
@@ -872,18 +895,104 @@ def test_report_summary_is_rejected_when_it_breaks_a_rule(text, why):
     from app.agent.schemas import ReportNarrative
 
     with pytest.raises(ValueError, match=why):
-        check_narrative(ReportNarrative(summary=text), _ctx())
+        check_narrative(ReportNarrative(summary=text.ljust(25)), _ctx())
 
 
-def test_report_summary_that_follows_the_rules_is_accepted():
+@pytest.mark.parametrize(
+    "text",
+    [
+        GOOD_SUMMARY,
+        "The claim is flagged for review. The bill total differs from the amount claimed, and the ML score is 0.15.",
+        "Flagged for review: the document bill total 571,500 vs claimed 850,200 does not agree. policy number is uncertain.",
+        "Flagged for review: a figure of 571,500 against 850,200 claimed is in the documents (no field named).",
+    ],
+)
+def test_report_summary_that_follows_the_rules_is_accepted(text):
     from app.agent.report_check import check_narrative
     from app.agent.schemas import ReportNarrative
 
-    ok = (
-        "This claim is flagged for review: it is about 2.7x the procedure norm of 320,000 (hybrid score 97.55). "
-        "The bill total in the documents differs from the amount claimed, which a person should check."
+    check_narrative(ReportNarrative(summary=text), _ctx())
+
+
+def test_low_confidence_field_may_not_be_called_a_mismatch_even_when_a_real_mismatch_is_in_the_same_sentence():
+    from app.agent.report_check import check_narrative
+    from app.agent.schemas import ReportNarrative
+
+    ok = ReportNarrative(
+        summary="The bill total mismatch is real, but policy number is low confidence. Flagged for review."
     )
-    check_narrative(ReportNarrative(summary=ok), _ctx())
+    check_narrative(ok, _ctx())  # the mismatch word belongs to the bill total clause
+    bad = ReportNarrative(
+        summary="The bill total and policy number show a mismatch. Flagged for review as a whole."
+    )
+    with pytest.raises(ValueError, match="low confidence"):
+        check_narrative(bad, _ctx())
+
+
+def _verdict(**kw):
+    from app.agent.schemas import Verdict
+
+    base = {
+        "risk": "high",
+        "confidence": 0.85,
+        "reasons": ["Claim 850,200 is 2.66x the procedure norm of 320,000"],
+        "evidence": ["score:hybrid"],
+        "recommended_action": "refer_to_siu",
+        "summary": "Flagged for review: the claim is 2.66x the procedure norm and the bill total differs.",
+    }
+    return Verdict(**{**base, **kw})
+
+
+@pytest.mark.parametrize(
+    "field,value,why",
+    [
+        (
+            "summary",
+            "A high ML fraud probability and the hybrid score 97.55 support referral.",
+            "ranking score",
+        ),
+        ("summary", "The bill total of $571,500 is lower than the claimed amount.", "currency"),
+        ("summary", "The bill points to possible fraudulent billing practices.", "fraudulent"),
+        ("summary", "The ML fraud probability of 0.15093867672289027 is noted.", "ranking score|round"),
+        ("summary", "Fraud is proven by the bill total.", "proven"),
+        # real output of the last run: both of these were accepted before the check looked before the word "ML"
+        (
+            "summary",
+            "The claim is flagged for review due to a high ML ranking score and the bill total.",
+            "high or low",
+        ),
+        (
+            "reasons",
+            ["Flagged for review due to a high ML ranking score (0.151) and a hybrid score of 97.55"],
+            "high or low",
+        ),
+        ("summary", "The claim is 7.77x the norm.", "not in the facts"),
+        ("summary", "The policy_number discrepancy in the discharge summary needs a look.", "low confidence"),
+        ("reasons", ["The hospital has a history of fraud and is guilty of repeated billing"], "guilty"),
+        ("reasons", ["The ML probability of fraud is high"], "ranking score"),
+        ("reasons", ["The bill total is 571,500 dollars"], "currency"),
+    ],
+)
+def test_verdict_wording_is_rejected_when_it_breaks_a_rule(field, value, why):
+    from app.agent.report_check import check_verdict
+
+    with pytest.raises(ValueError, match=why):
+        check_verdict(_verdict(**{field: value}), _ctx())
+
+
+def test_verdict_wording_that_follows_the_rules_is_accepted():
+    from app.agent.report_check import check_verdict
+
+    check_verdict(
+        _verdict(
+            reasons=[
+                "Claim 850,200 is 2.66x the procedure norm of 320,000",
+                "The ML score is 0.151 and the hybrid score is 97.55",
+                "policy_number is low confidence in the discharge summary",
+            ]
+        ),
+        _ctx(),
+    )
 
 
 def test_template_rounds_long_numbers_everywhere():
@@ -959,3 +1068,123 @@ def test_report_accepts_the_second_answer_after_a_bad_first(client):
     llm = _ReportLLM(["Fraud is proven. Mismatch noted.", good])
     rep, _ = _run_report(llm, client, "rep-retry")
     assert llm.calls == 2 and good in rep
+
+
+# ------------------------------------------------------------------------------------------- investigate: wording check, retry, fallback
+GOOD_VERDICT = {
+    "risk": "high",
+    "confidence": 0.8,
+    "reasons": [
+        "Claim 850,200 is 2.66x the procedure norm of 320,000",
+        "Bill total 571,500 vs claimed 850,200",
+    ],
+    "evidence": ["score:hybrid", "rule:AMOUNT_VS_NORM"],
+    "recommended_action": "refer_to_siu",
+    "summary": (
+        "Flagged for review: the claim is 2.66x the procedure norm and the bill total 571,500 vs claimed "
+        "850,200 needs checking."
+    ),
+}
+# what qwen2.5:3b really wrote (shortened): a "fraud probability", a dollar sign, "fraudulent billing", a raw float
+BAD_VERDICT = {
+    **GOOD_VERDICT,
+    "reasons": [
+        "The ML fraud probability of 0.15093867672289027 is high",
+        "The bill total of $571,500 suggests fraudulent billing",
+    ],
+    "summary": "High ML fraud probability and possible fraudulent billing practices.",
+}
+
+
+class _InvLLM(MockLLM):
+    """Scripted investigator answers (dicts). Everything else comes from the mock. Keeps every prompt it was sent."""
+
+    name = "scripted"
+
+    def __init__(self, answers):
+        self.answers, self.calls, self.prompts = list(answers), 0, []
+
+    def _structured(self, task, schema, system, user, context, images):
+        if task != "investigate":
+            return super()._structured(task, schema, system, user, context, images)
+        self.calls += 1
+        self.prompts.append(user)
+        return schema(**self.answers.pop(0)), self._usage()
+
+
+def _run_graph(llm, thread):
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    graph = G.build_graph(llm, saver=InMemorySaver())
+    steps, interrupted = [], False
+    for ev in G._events(graph, {"claim_id": EXAMPLE, "trace": []}, thread):
+        if ev["type"] == "step":
+            steps += ev["update"].get("trace", [])
+        else:
+            interrupted = True
+    st = dict(graph.get_state({"configurable": {"thread_id": thread}}).values)
+    return {s["node"]: s for s in steps}, st, interrupted
+
+
+def test_investigator_wording_that_passes_is_accepted_on_the_first_try(client):
+    llm = _InvLLM([GOOD_VERDICT])
+    steps, st, interrupted = _run_graph(llm, "inv-good")
+    assert llm.calls == 1 and steps["investigate"]["status"] == "ok"
+    assert st["verdict"]["summary"] == GOOD_VERDICT["summary"] and interrupted
+
+
+def test_investigator_bad_wording_is_retried_once_with_the_reason(client):
+    llm = _InvLLM([BAD_VERDICT, GOOD_VERDICT])
+    steps, st, _ = _run_graph(llm, "inv-retry")
+    assert llm.calls == 2 and steps["investigate"]["status"] == "ok"
+    assert (
+        "invalid" in llm.prompts[1] and "ranking score" in llm.prompts[1]
+    )  # the reason went back to the model
+    assert st["verdict"]["summary"] == GOOD_VERDICT["summary"]
+
+
+def test_investigator_bad_wording_twice_falls_back_to_the_deterministic_summary_and_a_person_decides(client):
+
+    llm = _InvLLM([BAD_VERDICT, BAD_VERDICT])
+    steps, st, interrupted = _run_graph(llm, "inv-fallback")
+    assert llm.calls == 2
+    assert steps["investigate"]["status"] == "fallback" and "deterministic" in steps["investigate"]["summary"]
+    v = st["verdict"]
+    assert v["risk"] == "high" and v["recommended_action"] in ("hold", "refer_to_siu")
+    assert "fraud probability" not in v["summary"] and "$" not in v["summary"]
+    assert interrupted  # the approval floor is unchanged: a High-band claim still waits for a person
+
+
+def test_the_fallback_verdict_itself_passes_the_wording_check(client):
+    """The deterministic text must be as clean as what we demand from the model."""
+    from app.agent.report_check import check_verdict
+    from app.agent.schemas import Verdict
+
+    _, st, _ = _run_graph(_InvLLM([BAD_VERDICT, BAD_VERDICT]), "inv-fallback2")
+    ctx = _ctx(
+        claim_id=EXAMPLE,
+        doc_uncertain=["policy_number"],
+        fact_texts=[*st["verdict"]["reasons"], st["verdict"]["summary"]],
+    )
+    check_verdict(Verdict(**st["verdict"]), ctx)
+
+
+def test_evidence_ids_outside_the_catalogue_still_fail_the_step_not_fall_back(client):
+    llm = _InvLLM([dict(GOOD_VERDICT, evidence=["made:up"]), dict(GOOD_VERDICT, evidence=["made:up"])])
+    steps, st, interrupted = _run_graph(llm, "inv-evidence")
+    assert steps["investigate"]["status"] == "failed" and st["verdict"] is None and interrupted
+
+
+def test_no_raw_long_decimal_reaches_a_prompt_or_the_state(client):
+    import re
+
+    llm = _InvLLM([GOOD_VERDICT])
+    _, st, _ = _run_graph(llm, "inv-round")
+    long = re.compile(r"\d+\.\d{4,}")
+    assert not long.search(llm.prompts[0])
+    assert st["ml_score"] == round(st["ml_score"], 3)
+    assert not long.search(str(st["shap_reasons"])) and not long.search(str(st["severity"]))
+    assert (
+        "probability"
+        not in llm.prompts[0].lower().split("evidence catalogue")[1].split("return a verdict")[0]
+    )

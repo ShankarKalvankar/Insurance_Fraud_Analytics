@@ -1,19 +1,21 @@
-"""Checks on the one piece of the case report that a model writes (a short summary).
+"""Checks on the text a model writes for the case report: the report summary and the investigator verdict.
 
-The report's facts come from a template. The model's summary is accepted only if it adds nothing the data does not
-contain: numbers must come from the data, no verdict on guilt, no statement about the human decision, no formatting
-that could break the report, and document problems must be mentioned when there are any."""
+The facts come from the data (scores, rules, document findings). A model's wording is accepted only if it adds
+nothing the data does not contain: numbers must come from the facts, no currency the data does not have, no verdict
+on guilt, no wrong description of the ML score, low-confidence fields never called mismatches, and (in the summary)
+every document mismatch named or given with both figures. On failure the LLM layer asks once more, with the reason.
+"""
 
 import re
 
-from .schemas import ReportNarrative
+from .schemas import ReportNarrative, Verdict
 
 _NUM = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _LONG_FLOAT = re.compile(r"\d+\.\d{4,}")
 # Safe wording: a score or a rule flags a claim for review; it never proves fraud, and only a person decides.
 _UNSAFE = re.compile(
-    r"\b(fraudulent|committed fraud|confirmed fraud|is (?:a )?fraud|proves?|proven|proof|guilty|criminal|"
-    r"liar|lying|forged|forgery|scam(?:mer)?)\b",
+    r"\b(fraudulent|fraudulently|committed fraud|confirmed fraud|is (?:a )?fraud|proves?|proven|proof|guilty|"
+    r"criminal|liar|lying|forged|forgery|scam(?:mer)?)\b",
     re.IGNORECASE,
 )
 _DECISION = re.compile(
@@ -22,7 +24,34 @@ _DECISION = re.compile(
     re.IGNORECASE,
 )
 _FORMAT = re.compile(r"```|^\s*#{1,6}\s|^\s*[-*]\s|^\s*\d+\.\s", re.MULTILINE)
-_DOC_WORDS = re.compile(r"document|bill|discharge|mismatch|low.confidence|ocr", re.IGNORECASE)
+_FENCE = re.compile(r"```")
+_CURRENCY = re.compile(r"[$€£₹¥]|\b(?:USD|INR|EUR|GBP|Rs\.?|dollars?|rupees?)(?![a-z])", re.IGNORECASE)
+# The ML score ranks claims. It is not a probability of fraud, so no wording that says it is one.
+_ML_PROB = re.compile(
+    r"fraud\s+probabilit|probabilit\w*\s+of\s+fraud|(?:chance|likelihood)\s+of\s+fraud|"
+    r"\b(?:ML|model|machine[- ]learning)\b[^.;]{0,40}\bprobabilit",
+    re.IGNORECASE,
+)
+# Nor is the raw ML value "high" or "low": it only ranks claims, so a level judgement about it has no basis.
+_LEVEL = r"(?:low|high|strong|weak|elevated|small|large|modest)"
+_GAP = r"(?:[^.;,]|\.(?=\d)){0,40}"  # up to 40 characters, not crossing a sentence or clause (a decimal point is fine)
+_ML_JUDGE = re.compile(
+    rf"\b(?:ML|machine[- ]learning)\b{_GAP}?\b{_LEVEL}\b"
+    rf"|\b(?:ML|machine[- ]learning)\b{_GAP},\s*(?:which|that)\s+(?:is|are|seems?|looks?)\s+(?:\w+\s+)?{_LEVEL}\b",
+    re.IGNORECASE,
+)
+_ML_JUDGE_BEFORE = re.compile(rf"\b{_LEVEL}\s+(?:\w+\s+)?(?:ML|machine[- ]learning)\b", re.IGNORECASE)
+_MISMATCH_WORDS = re.compile(
+    r"mismatch|discrepan|differ|inconsisten|conflict|does(?:n't| not) match", re.IGNORECASE
+)
+_LOW_CONF = re.compile(r"low[- ]confidence|uncertain", re.IGNORECASE)
+_CLAUSE = re.compile(r"[.;!?\n,]|\band\b|\bbut\b|\bwhile\b|\bwhereas\b", re.IGNORECASE)
+
+
+def ml_score_text(x) -> str:
+    """How the ML score is described to a model: neutrally, as a ranking score. (No 'probability' in it, so a model
+    that copies this text is not tripped by the check on that word.)"""
+    return f"ML ranking score {None if x is None else round(x, 3)} (it orders claims; it is not a measure of how likely fraud is)"
 
 
 def round_long_floats(text: str, places: int = 2) -> str:
@@ -30,7 +59,18 @@ def round_long_floats(text: str, places: int = 2) -> str:
     return _LONG_FLOAT.sub(lambda m: f"{float(m.group()):.{places}f}", str(text))
 
 
-def _numbers(text: str) -> list[float]:
+def round_floats(obj, places: int = 3):
+    """Round every float in nested dicts/lists, so no raw long decimal reaches a prompt or the stored state."""
+    if isinstance(obj, float):
+        return round(obj, places)
+    if isinstance(obj, dict):
+        return {k: round_floats(v, places) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [round_floats(v, places) for v in obj]
+    return obj
+
+
+def _numbers(text) -> list[float]:
     out = []
     for m in _NUM.findall(str(text)):
         try:
@@ -40,37 +80,113 @@ def _numbers(text: str) -> list[float]:
     return out
 
 
-def allowed_numbers(ctx: dict) -> list[float]:
-    """Every number the data contains, plus the same number rounded to 2, 1 and 0 places."""
-    texts = [
-        ctx.get("claim_summary", ""),
-        *ctx.get("reason_texts", []),
-        *ctx.get("doc_lines", []),
+def _try_float(x) -> float | None:
+    try:
+        return float(str(x).replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def fact_texts(ctx: dict) -> list[str]:
+    """Every string whose numbers the model may use."""
+    t = [
+        ctx.get("claim_id"),
+        ctx.get("claim_summary"),
         ctx.get("hybrid_score"),
         ctx.get("rule_score"),
         ctx.get("ml_score"),
-        (ctx.get("verdict") or {}).get("confidence"),
+        *ctx.get("reason_texts", []),
+        *ctx.get("doc_lines", []),
+        *ctx.get("fact_texts", []),
     ]
-    base = [n for t in texts if t is not None for n in _numbers(t)]
+    return [str(x) for x in t if x is not None]
+
+
+def allowed_numbers(ctx: dict) -> list[float]:
+    """Every number in the facts, plus the same number rounded to 2, 1 and 0 places."""
+    base = [n for t in fact_texts(ctx) for n in _numbers(t)]
     return [x for n in base for x in (n, round(n, 2), round(n, 1), float(round(n)))]
 
 
-def check_narrative(n: ReportNarrative, ctx: dict) -> None:
-    """Raise ValueError (the LLM layer then asks again once) if the summary is not safe to put in the report."""
-    text = n.summary
-    if _FORMAT.search(text):
-        raise ValueError("write plain prose: no code fences, headings or lists")
+def doc_fact_lists(df: dict) -> tuple[list[dict], list[str]]:
+    """(mismatches with the names and figures a text must give, uncertain field names)."""
+    mism = []
+    for m in df.get("mismatches", []):
+        f = m["field_name"]
+        names = ["identical file", "duplicate", "same file"] if f == "file" else [f, f.replace("_", " ")]
+        figs = [x for x in (_try_float(m.get("value")), _try_float(m.get("expected"))) if x is not None]
+        mism.append({"field": f, "names": names, "figures": figs if len(figs) == 2 else []})
+    mism_fields = {m["field"] for m in mism}
+    unc = sorted({u["field_name"] for u in df.get("uncertain", []) if u["field_name"] not in mism_fields})
+    return mism, unc
+
+
+def _check_common(text: str, ctx: dict, what: str) -> None:
+    """Rules shared by the summary and the verdict. Raises ValueError with the reason (the model sees it)."""
+    pre = f"{what}: " if what else ""
+    if _FENCE.search(text):
+        raise ValueError(pre + "write plain text: no code fences")
     if m := _UNSAFE.search(text):
         raise ValueError(
-            f"do not use '{m.group()}': say the claim is flagged for review, never that fraud is proven"
+            pre + f"do not use '{m.group()}': say the claim is flagged for review, never that fraud is proven"
         )
-    if m := _DECISION.search(text):
-        raise ValueError(f"do not mention '{m.group()}': the decision section is written separately")
+    if (m := _CURRENCY.search(text)) and not any(m.group().lower() in t.lower() for t in fact_texts(ctx)):
+        raise ValueError(
+            pre + f"do not use the currency '{m.group()}': the data has no currency, write plain numbers"
+        )
+    if _ML_PROB.search(text):
+        raise ValueError(
+            pre + "the ML score is a ranking score, not a probability of fraud: describe it neutrally, "
+            "for example 'the ML score is 0.15'"
+        )
+    if m := (_ML_JUDGE.search(text) or _ML_JUDGE_BEFORE.search(text)):
+        raise ValueError(
+            pre
+            + f"do not call the ML score high or low ('{m.group()}'): it only ranks claims; state its value"
+        )
     if _LONG_FLOAT.search(text):
-        raise ValueError("round numbers to at most 2 decimals")
+        raise ValueError(pre + "round numbers to at most 2 decimals")
     ok = allowed_numbers(ctx)
     for num in _numbers(text):
         if not any(abs(num - a) < 1e-9 for a in ok):
-            raise ValueError(f"the number {num:g} is not in the data; use only numbers from the data")
-    if ctx.get("doc_has_findings") and not _DOC_WORDS.search(text):
-        raise ValueError("mention the document findings")
+            raise ValueError(pre + f"the number {num:g} is not in the facts; use only numbers from the facts")
+    for field in ctx.get("doc_uncertain", []):
+        pat = re.compile(re.escape(field).replace("_", "[_ ]"), re.IGNORECASE)
+        for clause in _CLAUSE.split(text):
+            if pat.search(clause):
+                if _MISMATCH_WORDS.search(clause):
+                    raise ValueError(
+                        pre
+                        + f"{field} is low confidence (uncertain OCR), not a mismatch or discrepancy: say 'low confidence'"
+                    )
+                if not _LOW_CONF.search(clause):
+                    raise ValueError(pre + f"describe {field} as 'low confidence' or 'uncertain'")
+
+
+def check_narrative(n: ReportNarrative, ctx: dict) -> None:
+    """The report summary. Raise ValueError (the LLM layer then asks again once) if it is not safe to print."""
+    text = n.summary
+    if _FORMAT.search(text):
+        raise ValueError("write plain prose: no code fences, headings or lists")
+    if m := _DECISION.search(text):
+        raise ValueError(f"do not mention '{m.group()}': the decision section is written separately")
+    _check_common(text, ctx, "")
+    nums = _numbers(text)
+    low = text.lower()
+    for mm in ctx.get("doc_mismatches", []):
+        named = any(a in low for a in mm["names"])
+        both = bool(mm["figures"]) and all(any(abs(x - y) < 1e-9 for y in nums) for x in mm["figures"])
+        if not (named or both):
+            hint = " and ".join(f"{x:,.0f}" for x in mm["figures"]) if mm["figures"] else ""
+            raise ValueError(
+                f"name the mismatched field '{mm['field']}'"
+                + (f" or give both figures ({hint})" if hint else "")
+                + ": a document word alone is not enough"
+            )
+
+
+def check_verdict(v: Verdict, ctx: dict) -> None:
+    """The investigator verdict: its summary and every reason. Evidence ids are checked separately and unchanged."""
+    _check_common(v.summary, ctx, "summary")
+    for i, r in enumerate(v.reasons, 1):
+        _check_common(r, ctx, f"reason {i}")

@@ -16,8 +16,14 @@ from ..services import docs_service as ds
 from ..services import settings_service as st
 from . import prompts as P
 from .docs_render import ocr_text, render_pages
-from .llm import BaseLLM, LLMOutputError, MockLLM, render_report
-from .report_check import check_narrative
+from .llm import BaseLLM, LLMOutputError, LLMProviderError, MockLLM, render_report
+from .report_check import (
+    check_narrative,
+    check_verdict,
+    doc_fact_lists,
+    ml_score_text,
+    round_floats,
+)
 from .schemas import DocExtraction, ReportNarrative, Verdict
 from .state import AgentState, jsonable, now_iso, step_record
 from .tools import make_tools
@@ -33,7 +39,7 @@ def evidence_catalog(state: AgentState) -> dict[str, str]:
     cat: dict[str, str] = {}
     cat["score:hybrid"] = f"Hybrid score {state.get('hybrid_score')} (band {state.get('risk_band')})"
     cat["score:rules"] = f"Rule score {state.get('rule_score')}"
-    cat["score:ml"] = f"ML fraud probability {state.get('ml_score')}"
+    cat["score:ml"] = ml_score_text(state.get("ml_score"))
     for f in state.get("rule_factors", []):
         if f["points"] > 0:
             cat[f"rule:{f['factor']}"] = f"{f['detail']} (+{f['points']})"
@@ -80,6 +86,16 @@ def check_evidence(v: Verdict, catalog: dict[str, str]) -> None:
     bad = [e for e in v.evidence if e not in catalog]
     if bad:
         raise ValueError(f"evidence ids not in the catalogue: {bad}")
+
+
+def _claim_summary(state: AgentState) -> str:
+    core = state["claim"]["core"]
+    return f"{core.get('procedure_code')} at {core.get('hospital_id')}, amount {core.get('claim_amount'):,.0f}, status {core.get('claim_status')}"
+
+
+def _doc_counts(df: dict) -> list[str]:
+    sm = df.get("summary") or {}
+    return [f"{k}: {v}" for k, v in sm.items() if isinstance(v, int)]
 
 
 def needs_human(state: AgentState) -> tuple[bool, str]:
@@ -147,13 +163,13 @@ class Nodes:
                 }
             ),
             "rule_score": sc.get("rule_score"),
-            "ml_score": sc.get("ml_prob"),
+            "ml_score": None if sc.get("ml_prob") is None else round(sc["ml_prob"], 3),
             "hybrid_score": None if hybrid is None else round(hybrid, 2),
             "risk_band": sc.get("risk_band"),
             "cleared": cleared,
             "rule_factors": jsonable(d["rule_factors"]),
-            "shap_reasons": jsonable(d["shap_reasons"]),
-            "severity": jsonable(d["severity"]),
+            "shap_reasons": round_floats(jsonable(d["shap_reasons"])),
+            "severity": round_floats(jsonable(d["severity"])),
         }
         if hybrid is None:
             msg = "Not scored (only health claims are scored): run ends as cleared"
@@ -481,6 +497,16 @@ class Nodes:
             "doc_issues": bool(df.get("mismatches") or df.get("uncertain")),
             "no_docs": bool(df.get("skipped")),
         }
+        _, unc = doc_fact_lists(df)
+        vctx = {  # what the verdict's wording is checked against
+            "claim_id": state["claim_id"],
+            "claim_summary": _claim_summary(state),
+            "hybrid_score": state.get("hybrid_score"),
+            "rule_score": state.get("rule_score"),
+            "ml_score": state.get("ml_score"),
+            "fact_texts": [*cat.values(), *cat, *_doc_counts(df)],
+            "doc_uncertain": unc,
+        }
         listing = "\n".join(
             f"- {i}: {P.wrap_untrusted(t) if i.startswith('doc:') else t}" for i, t in cat.items()
         )
@@ -489,19 +515,38 @@ class Nodes:
             f"rules {state.get('rule_score')}, ML {state.get('ml_score')}.\n"
             f"Evidence catalogue (cite ids only from this list):\n{listing}\n\n"
             "Return a verdict: risk (low|medium|high), confidence 0-1, reasons, evidence (ids), recommended_action "
-            "(clear|request_documents|hold|refer_to_siu) and a short summary. Do not cite anything outside the catalogue.",
+            "(clear|request_documents|hold|refer_to_siu) and a short summary. Do not cite anything outside the catalogue. "
+            "Wording rules: use only numbers that appear above, rounded to at most 2 decimals; write no currency symbol; "
+            "the ML score is a ranking score, not a probability of fraud, so describe it neutrally; say a claim is "
+            "flagged or needs review, never that it is fraudulent or that fraud is proven; a low-confidence or "
+            "uncertain document field is not a mismatch.",
             state,
         )
+        seen: dict = {}
+
+        def _validate(v: Verdict) -> None:
+            seen.clear()
+            check_evidence(v, cat)  # unchanged: ids must be in the catalogue
+            try:
+                check_verdict(v, vctx)
+            except ValueError as e:
+                seen["wording"] = str(e)
+                raise
+
         try:
             v, usage = self.llm.structured(
-                "investigate",
-                Verdict,
-                P.SYSTEM_BASE,
-                user,
-                context=ctx,
-                validate=lambda v: check_evidence(v, cat),
+                "investigate", Verdict, P.SYSTEM_BASE, user, context=ctx, validate=_validate
             )
         except Exception as e:  # noqa: BLE001 - any failure here is reported, never raised
+            if seen.get("wording") and not isinstance(e, LLMProviderError):
+                # The model's wording failed the check twice: use the deterministic verdict the mock builds from
+                # the same data. The approval floor still applies, so a person decides a High-band claim.
+                fb = MockLLM._investigate(ctx)
+                msg = f"Fallback: model wording rejected twice ({seen['wording'][:120]}); used the deterministic summary"
+                return {
+                    "verdict": fb.model_dump(),
+                    "trace": [step_record("investigate", t0, "fallback", msg)],
+                }
             return {
                 "verdict": None,
                 "trace": [step_record("investigate", t0, "failed", f"No valid verdict: {str(e)[:160]}")],
@@ -550,7 +595,6 @@ class Nodes:
     # 7 ------------------------------------------------------------------------------- report
     def report(self, state: AgentState) -> dict:
         t0 = now_iso()
-        core = state["claim"]["core"]
         df = state.get("doc_findings") or {}
         cat = evidence_catalog(state)
         doc_lines = [m.get("note") or f"{m['field_name']} mismatch" for m in df.get("mismatches", [])] + [
@@ -565,18 +609,22 @@ class Nodes:
             )
         )
         has_doc_findings = bool(df.get("mismatches") or df.get("uncertain"))
+        mism, unc = doc_fact_lists(df)
         ctx = {
             "claim_id": state["claim_id"],
             "risk_band": state.get("risk_band"),
             "hybrid_score": None if state.get("hybrid_score") is None else round(state["hybrid_score"], 2),
             "rule_score": None if state.get("rule_score") is None else round(state["rule_score"], 2),
             "ml_score": None if state.get("ml_score") is None else round(state["ml_score"], 3),
-            "claim_summary": f"{core.get('procedure_code')} at {core.get('hospital_id')}, amount {core.get('claim_amount'):,.0f}, status {core.get('claim_status')}",
+            "claim_summary": _claim_summary(state),
             "reason_texts": [
                 t for i, t in cat.items() if i.startswith(("rule:", "hospital:", "enrich:", "severity:"))
             ],
             "doc_lines": doc_lines,
             "doc_has_findings": has_doc_findings,
+            "doc_mismatches": mism,
+            "doc_uncertain": unc,
+            "fact_texts": _doc_counts(df),
             "verdict": state.get("verdict"),
             "human_decision": state.get("human_decision"),
             "final_action": state.get("final_action"),
@@ -595,8 +643,12 @@ class Nodes:
         user = self._prep(
             "Write the summary paragraph of a case report: 3 to 5 plain sentences, no headings, no lists, no code "
             "fences. Use only the facts below; copy numbers exactly or round them to at most 2 decimals. Say the "
-            "claim is flagged for review; never say fraud is proven or certain. Do not mention approval, rejection "
-            "or any decision. If there are document findings, mention them.\n"
+            "claim is flagged for review; never say fraud is proven or certain, and never write 'fraudulent'. Write no "
+            "currency symbol. The ML score is a ranking score, not a probability of fraud: describe it neutrally. Do "
+            "not mention approval, rejection or any decision. For every document mismatch, name the field (for "
+            "example 'bill total') or give both figures (for example 'bill total 571,500 vs claimed 850,200'). A "
+            "low-confidence or uncertain field must be called 'low confidence' or 'uncertain', never a mismatch or "
+            "discrepancy.\n"
             f"{P.wrap_untrusted(str(facts), 6000)}",
             state,
         )

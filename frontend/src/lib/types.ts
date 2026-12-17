@@ -147,7 +147,7 @@ export type Action = 'clear' | 'request_documents' | 'hold' | 'refer_to_siu'
 export interface RunStep {
   id: number
   node: string
-  status: 'ok' | 'failed' | 'skipped' | 'waiting_for_approval'
+  status: 'ok' | 'failed' | 'fallback' | 'skipped' | 'waiting_for_approval'
   started_at: string | null
   finished_at: string | null
   summary: string | null

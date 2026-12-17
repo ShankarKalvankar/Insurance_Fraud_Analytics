@@ -197,7 +197,7 @@ class MockLLM(BaseLLM):
     def _report_summary(ctx: dict) -> ReportNarrative:
         top = [r.rstrip(".") + "." for r in ctx.get("reason_texts", [])[:2]]
         doc = (
-            " The document check found items to review (see the Document check section)."
+            " Document check: " + "; ".join(ctx.get("doc_lines", [])) + "."
             if ctx.get("doc_has_findings")
             else ""
         )
@@ -205,7 +205,7 @@ class MockLLM(BaseLLM):
             summary=(
                 f"This claim is in the {ctx.get('risk_band')} risk band (hybrid score {ctx.get('hybrid_score')}), "
                 f"so it is flagged for review. " + " ".join(top) + doc
-            )
+            )[:900]
         )
 
     @staticmethod
