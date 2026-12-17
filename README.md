@@ -38,7 +38,7 @@ The agent graph: `score -> (cleared? stop) -> enrich -> doc_check -> investigate
 ```
 backend/app/{ml,agent,routers,services}   scoring, agent, API
 backend/scripts                           ingest, train, score, metrics, checks (repro, bench, gap analysis, real-LLM check)
-backend/tests                             169 tests (pytest)
+backend/tests                             181 tests (pytest)
 frontend/src                              pages, components, 61 tests (vitest)
 Data/ (input, never written)   var/ (generated, git-ignored)   .env (secrets, git-ignored)
 ```
@@ -95,6 +95,7 @@ DEMO-CLM-011549 is one of the 24 live arrivals: a ₹8,50,200 cardiac claim at a
 3. **1:15 Watch the run.** Steps tick off: score (High, rules 60, ML 0.151), enrich (watchlist hospital, no earlier claims on the policy), doc_check (3 documents; the **bill total 571,500 does not match the claimed 850,200**, one low-confidence field), investigate (risk high, 0.95, refer to SIU, 8 evidence items). It pauses at **Human approval**.
 4. **2:15 Decide.** The submit button stays disabled until you type a comment. Try **Override** to see the action picker, then **Approve** with a comment such as "Bill does not match the claim form".
 5. **3:00 Report.** The run resumes and writes the report (reasons, document check, your decision, final action `refer_to_siu`). Open the claim from the link: facts, rule factors, SHAP-style reasons, and the document viewer with the mismatch highlighted.
+   The report's facts (scores, reasons, document findings, verdict, your decision) come from a template, not from the model. A real model only writes a short "Summary" paragraph, which is checked before it is used: numbers must come from the data, no statement that fraud is proven, nothing about the decision, no headings or lists, and document findings must be mentioned. If it fails the check twice the report is the template alone and the step shows as failed.
 6. **3:45 Audit trail.** *Agent runs* shows the node-by-node trace; *Audit* filtered by type "Decisions" shows run start, waiting, your decision and finish; *Alerts* lets you acknowledge.
 7. **4:30 Model monitor.** Metrics for main vs baseline vs rules, PR/ROC curves, the weight grid, and the threshold slider (flagged / precision / recall live). Toggle dark mode.
 

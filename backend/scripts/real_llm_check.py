@@ -220,12 +220,14 @@ def main() -> int:
     if why:
         print(f"\nCannot run the {provider} check: {why}. Nothing was sent anywhere.")
         return 2
-    real = one_run(provider, provider, a.model, a.claim, **per_step)
+    tm = (s.text_model or s.llm_model or "default").replace(":", "-").replace("/", "-")
+    real = one_run(f"{provider}-{tm}", provider, a.model, a.claim, **per_step)
     show(real, out_dir)
     sm, sr = summarize(mock), summarize(real)
     print("\n=== comparison ===")
     print(json.dumps({"mock": sm, "real": sr}, indent=2, default=str))
     (out_dir / "comparison.json").write_text(json.dumps({"mock": sm, "real": sr}, indent=2, default=str))
+    print(f"\nFiles in {out_dir}: mock.md = built-in mock, {real['label']}.md = the real {provider} run.")
     return 0
 
 

@@ -17,7 +17,8 @@ from ..services import settings_service as st
 from . import prompts as P
 from .docs_render import ocr_text, render_pages
 from .llm import BaseLLM, LLMOutputError, MockLLM, render_report
-from .schemas import DocExtraction, Verdict
+from .report_check import check_narrative
+from .schemas import DocExtraction, ReportNarrative, Verdict
 from .state import AgentState, jsonable, now_iso, step_record
 from .tools import make_tools
 
@@ -563,38 +564,73 @@ class Nodes:
                 else ["All document fields match the claim."]
             )
         )
+        has_doc_findings = bool(df.get("mismatches") or df.get("uncertain"))
         ctx = {
             "claim_id": state["claim_id"],
             "risk_band": state.get("risk_band"),
-            "hybrid_score": state.get("hybrid_score"),
-            "rule_score": state.get("rule_score"),
+            "hybrid_score": None if state.get("hybrid_score") is None else round(state["hybrid_score"], 2),
+            "rule_score": None if state.get("rule_score") is None else round(state["rule_score"], 2),
             "ml_score": None if state.get("ml_score") is None else round(state["ml_score"], 3),
             "claim_summary": f"{core.get('procedure_code')} at {core.get('hospital_id')}, amount {core.get('claim_amount'):,.0f}, status {core.get('claim_status')}",
             "reason_texts": [
                 t for i, t in cat.items() if i.startswith(("rule:", "hospital:", "enrich:", "severity:"))
             ],
             "doc_lines": doc_lines,
+            "doc_has_findings": has_doc_findings,
             "verdict": state.get("verdict"),
             "human_decision": state.get("human_decision"),
             "final_action": state.get("final_action"),
         }
+        # Facts are rendered from the template. The model only writes a short summary, which must pass check_narrative.
+        facts = {
+            "claim_id": ctx["claim_id"],
+            "risk_band": ctx["risk_band"],
+            "hybrid_score": ctx["hybrid_score"],
+            "rule_score": ctx["rule_score"],
+            "ml_score": ctx["ml_score"],
+            "claim": ctx["claim_summary"],
+            "why_flagged": ctx["reason_texts"],
+            "document_findings": doc_lines,
+        }
         user = self._prep(
-            "Write a concise markdown case report (sections: why flagged, document check, verdict, human decision) from this "
-            f"data. Do not add facts that are not in it.\n{P.wrap_untrusted(str(ctx), 6000)}",
+            "Write the summary paragraph of a case report: 3 to 5 plain sentences, no headings, no lists, no code "
+            "fences. Use only the facts below; copy numbers exactly or round them to at most 2 decimals. Say the "
+            "claim is flagged for review; never say fraud is proven or certain. Do not mention approval, rejection "
+            "or any decision. If there are document findings, mention them.\n"
+            f"{P.wrap_untrusted(str(facts), 6000)}",
             state,
         )
         try:
-            text, usage = self.llm.text("report", P.SYSTEM_BASE, user, context=ctx)
+            narrative, usage = self.llm.structured(
+                "report_summary",
+                ReportNarrative,
+                P.SYSTEM_BASE,
+                user,
+                context=ctx,
+                validate=lambda n: check_narrative(n, ctx),
+            )
+            text = render_report({**ctx, "narrative": narrative.summary, "narrative_by": usage.model})
             return {
                 "report": text,
-                "trace": [step_record("report", t0, "ok", f"Report written ({len(text)} chars)", usage)],
+                "trace": [
+                    step_record(
+                        "report",
+                        t0,
+                        "ok",
+                        f"Report written ({len(text)} chars): template facts + checked summary",
+                        usage,
+                    )
+                ],
             }
         except Exception as e:  # noqa: BLE001
             return {
                 "report": render_report(ctx),
                 "trace": [
                     step_record(
-                        "report", t0, "failed", f"LLM report failed ({type(e).__name__}); used the template"
+                        "report",
+                        t0,
+                        "failed",
+                        f"LLM summary failed ({type(e).__name__}); used the template",
                     )
                 ],
             }

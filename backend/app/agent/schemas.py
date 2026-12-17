@@ -47,3 +47,11 @@ class ClaimSummary(BaseModel):
     headline: str = Field(min_length=1, max_length=500)
     why_flagged: list[str] = Field(max_length=6)
     check_next: list[str] = Field(min_length=1, max_length=6)
+
+
+class ReportNarrative(BaseModel):
+    """The only part of the case report a model writes: a short plain-prose summary. Every fact in the report
+    (scores, reasons, document findings, verdict, human decision) comes from the template, not from the model.
+    """
+
+    summary: str = Field(min_length=20, max_length=900)

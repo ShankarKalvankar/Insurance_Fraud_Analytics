@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from pydantic import BaseModel
 
 from ..config import Settings, get_settings
-from .schemas import ClaimSummary, DocExtraction, ExtractedField, Verdict
+from .report_check import round_long_floats
+from .schemas import ClaimSummary, DocExtraction, ExtractedField, ReportNarrative, Verdict
 
 log = logging.getLogger("fraud.agent.llm")
 
@@ -172,6 +173,8 @@ class MockLLM(BaseLLM):
             return self._doc_extract(context), self._usage()
         if task == "investigate":
             return self._investigate(context), self._usage()
+        if task == "report_summary":
+            return self._report_summary(context), self._usage()
         if (
             task == "claim_summary"
         ):  # the facts and checks were computed from the claim state; the mock just words them
@@ -189,6 +192,21 @@ class MockLLM(BaseLLM):
         if task == "report":
             return render_report(context), self._usage()
         raise ValueError(f"mock has no handler for task {task}")
+
+    @staticmethod
+    def _report_summary(ctx: dict) -> ReportNarrative:
+        top = [r.rstrip(".") + "." for r in ctx.get("reason_texts", [])[:2]]
+        doc = (
+            " The document check found items to review (see the Document check section)."
+            if ctx.get("doc_has_findings")
+            else ""
+        )
+        return ReportNarrative(
+            summary=(
+                f"This claim is in the {ctx.get('risk_band')} risk band (hybrid score {ctx.get('hybrid_score')}), "
+                f"so it is flagged for review. " + " ".join(top) + doc
+            )
+        )
 
     @staticmethod
     def _doc_extract(ctx: dict) -> DocExtraction:
@@ -234,7 +252,10 @@ class MockLLM(BaseLLM):
 
 
 def render_report(c: dict) -> str:
-    """Markdown case report from prepared state. Used by the mock and as the fallback if the real LLM fails."""
+    """Markdown case report built from the prepared state: every fact here comes from the data, none from a model.
+    The only model-written part is the optional "Summary" paragraph (`narrative`), checked before it gets here.
+    Used by the mock, by the real providers and as the fallback when the summary is missing."""
+    r = round_long_floats
     v = c.get("verdict") or {}
     hd = c.get("human_decision")
     lines = [
@@ -243,16 +264,20 @@ def render_report(c: dict) -> str:
         f"**Risk band:** {c.get('risk_band')} (hybrid {c.get('hybrid_score')}, rules {c.get('rule_score')}, ML {c.get('ml_score')})  ",
         f"**Claim:** {c.get('claim_summary', '')}",
         "",
+    ]
+    if c.get("narrative"):
+        lines += ["## Summary", r(c["narrative"]), ""]
+    lines += [
         "## Why it was flagged",
-        *[f"- {t}" for t in c.get("reason_texts", [])],
+        *[f"- {r(t)}" for t in c.get("reason_texts", [])],
         "",
         "## Document check",
-        *[f"- {t}" for t in c.get("doc_lines", ["No document findings."])],
+        *[f"- {r(t)}" for t in c.get("doc_lines", ["No document findings."])],
         "",
         "## Investigator verdict",
         f"- Risk: **{v.get('risk', 'n/a')}** (confidence {v.get('confidence', 'n/a')})",
         f"- Recommended action: **{str(v.get('recommended_action', 'n/a')).replace('_', ' ')}**",
-        f"- Summary: {v.get('summary', 'No verdict (the investigation step failed).')}",
+        f"- Summary: {r(v.get('summary', 'No verdict (the investigation step failed).'))}",
         "",
         "## Human decision",
     ]
@@ -265,9 +290,12 @@ def render_report(c: dict) -> str:
         lines.append(
             f"- No approval needed. Final action: **{str(c.get('final_action')).replace('_', ' ')}**"
         )
+    by = c.get("narrative_by")
     lines += [
         "",
-        "_Generated from model scores, rules and document checks on synthetic data. A person decides._",
+        "_Facts come from model scores, rules and document checks on synthetic data"
+        + (f"; the summary was written by {by} and checked against them" if c.get("narrative") else "")
+        + ". A person decides._",
     ]
     return "\n".join(lines)
 

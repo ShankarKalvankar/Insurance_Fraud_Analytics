@@ -821,3 +821,141 @@ def test_models_are_chosen_per_step_with_llm_model_as_the_fallback():
     )
     with pytest.raises(ValueError, match="DOC_READER"):
         _ = Settings(llm_provider="ollama", doc_reader="bogus").doc_reader_mode
+
+
+# ------------------------------------------------------------------------------------------- report: template + checked summary
+def _ctx(**kw):
+    base = {
+        "claim_id": "C1",
+        "risk_band": "High",
+        "hybrid_score": 97.55,
+        "rule_score": 60,
+        "ml_score": 0.151,
+        "claim_summary": "PROC at H05, amount 850,200, status Submitted",
+        "reason_texts": ["Claim 850,200 is 2.66x the procedure norm of 320,000 (+35)"],
+        "doc_lines": ["Bill total 571,500 vs claimed 850,200"],
+        "doc_has_findings": True,
+        "verdict": {"risk": "high", "confidence": 0.85, "recommended_action": "refer_to_siu", "summary": "s"},
+    }
+    return {**base, **kw}
+
+
+@pytest.mark.parametrize(
+    "text,why",
+    [
+        (
+            "The ML model scored this claim 0.15093867672289027, so it is flagged. See the document mismatch.",
+            "round",
+        ),
+        (
+            "The claim is 9.99x the norm, so it is flagged. See the document mismatch for the bill.",
+            "not in the data",
+        ),
+        (
+            "This is fraudulent billing. The document mismatch on the bill total is also noted here.",
+            "fraudulent",
+        ),
+        (
+            "The claim was approved by the analyst. The document mismatch on the bill total is noted.",
+            "approv",
+        ),
+        ("```md\nThe claim is flagged for review because of the document mismatch.\n```", "plain prose"),
+        (
+            "- The claim is flagged for review because it is 2.66x the norm and the bill differs.",
+            "plain prose",
+        ),
+        ("The claim is 2.66x the procedure norm, so it is flagged for review by a person.", "document"),
+    ],
+)
+def test_report_summary_is_rejected_when_it_breaks_a_rule(text, why):
+    from app.agent.report_check import check_narrative
+    from app.agent.schemas import ReportNarrative
+
+    with pytest.raises(ValueError, match=why):
+        check_narrative(ReportNarrative(summary=text), _ctx())
+
+
+def test_report_summary_that_follows_the_rules_is_accepted():
+    from app.agent.report_check import check_narrative
+    from app.agent.schemas import ReportNarrative
+
+    ok = (
+        "This claim is flagged for review: it is about 2.7x the procedure norm of 320,000 (hybrid score 97.55). "
+        "The bill total in the documents differs from the amount claimed, which a person should check."
+    )
+    check_narrative(ReportNarrative(summary=ok), _ctx())
+
+
+def test_template_rounds_long_numbers_everywhere():
+    from app.agent.llm import render_report
+
+    out = render_report(
+        _ctx(
+            verdict={
+                "risk": "high",
+                "confidence": 0.85,
+                "recommended_action": "hold",
+                "summary": "ML 0.15093867672289027",
+            },
+            narrative="Scored 0.15093867672289027.",
+        )
+    )
+    assert "0.15093867672289027" not in out and "ML 0.15" in out
+
+
+class _ReportLLM(MockLLM):
+    """A 'real' model whose summary answers are scripted; everything else comes from the mock."""
+
+    name = "scripted"
+
+    def __init__(self, answers):
+        self.answers, self.calls = list(answers), 0
+
+    def _structured(self, task, schema, system, user, context, images):
+        if task != "report_summary":
+            return super()._structured(task, schema, system, user, context, images)
+        self.calls += 1
+        return schema(summary=self.answers.pop(0)), self._usage()
+
+
+def _run_report(llm, client, thread):
+    """Run the example claim through the whole graph with `llm`, approve it, return (report, report step)."""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    graph = G.build_graph(llm, saver=InMemorySaver())
+    list(G._events(graph, {"claim_id": EXAMPLE, "trace": []}, thread))
+    steps = []
+    decision = {"decision": "approve", "comment": "checked by hand", "user": "tester"}
+    for ev in G._events(graph, G.Command(resume=decision), thread):
+        if ev["type"] == "step":
+            steps += ev["update"].get("trace", [])
+    out = {s["node"]: s for s in steps}["report"]
+    return dict(graph.get_state({"configurable": {"thread_id": thread}}).values)["report"], out
+
+
+def test_report_keeps_template_facts_and_adds_a_checked_summary(client):
+    good = (
+        "This claim is flagged for review. It is 2.66x the procedure norm and the document check found a bill total "
+        "mismatch, so a person should look at it."
+    )
+    rep, step = _run_report(_ReportLLM([good]), client, "rep-ok")
+    assert "## Summary" in rep and good in rep
+    assert "Bill total 571,500 vs claimed 850,200" in rep  # document finding passed through verbatim
+    assert "## Why it was flagged" in rep and "## Human decision" in rep
+    assert "written by" in rep and step["status"] == "ok"
+
+
+def test_report_retries_a_bad_summary_once_then_falls_back_to_the_template(client):
+    bad = "This is fraudulent and the claim was approved with the bill mismatch."
+    llm = _ReportLLM([bad, bad])
+    rep, step = _run_report(llm, client, "rep-bad")
+    assert llm.calls == 2  # asked once more, then gave up
+    assert "## Summary" not in rep and "Bill total 571,500" in rep
+    assert step["status"] == "failed" and "template" in step["summary"]
+
+
+def test_report_accepts_the_second_answer_after_a_bad_first(client):
+    good = "This claim is flagged for review: 2.66x the procedure norm, and the bill total mismatch needs a person."
+    llm = _ReportLLM(["Fraud is proven. Mismatch noted.", good])
+    rep, _ = _run_report(llm, client, "rep-retry")
+    assert llm.calls == 2 and good in rep
