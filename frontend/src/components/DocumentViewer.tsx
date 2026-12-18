@@ -40,12 +40,12 @@ function Preview({ doc }: { doc: ClaimDocument }) {
 
   if (!doc.file_exists) return <p className="p-6 text-sm text-slate-500">The file for this document is missing on disk.</p>
   if (err) return <p role="alert" className="p-6 text-sm text-red-700">Could not load the file: {err}</p>
-  if (!url) return <p className="p-6 text-sm text-slate-500">Loading document…</p>
+  if (!url) return <div className="skeleton h-64 w-full rounded-lg" role="status"><span className="sr-only">Loading document…</span></div>
   if (doc.mime_type === 'application/pdf')
-    return <iframe title={doc.file_name} src={url} className="h-[32rem] w-full rounded border border-slate-200" />
+    return <iframe title={doc.file_name} src={url} className="animate-fade-in h-[32rem] w-full rounded-lg border border-slate-200" />
   return (
     <a href={url} target="_blank" rel="noreferrer" title="Open full size">
-      <img src={url} alt={`${doc.doc_type}: ${doc.file_name}`} className="max-h-[32rem] w-full rounded border border-slate-200 object-contain" />
+      <img src={url} alt={`${doc.doc_type}: ${doc.file_name}`} className="animate-fade-in max-h-[32rem] w-full rounded-lg border border-slate-200 bg-slate-50 object-contain" />
     </a>
   )
 }
@@ -61,16 +61,16 @@ export default function DocumentViewer({ data }: { data: DocsResponse }) {
   return (
     <div className="space-y-3">
       {data.notice && (
-        <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">⚠ {data.notice}</p>
+        <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">⚠ {data.notice}</p>
       )}
       <div className="flex flex-wrap gap-2 text-xs">
-        <span className="rounded bg-slate-100 px-2 py-1">{summary.documents} documents, {summary.fields} {data.not_checked ? 'fields read (none: not checked)' : 'OCR fields'}</span>
-        <span className={`rounded px-2 py-1 ${summary.mismatches ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'}`}>{summary.mismatches} mismatch{summary.mismatches === 1 ? '' : 'es'}</span>
-        <span className={`rounded px-2 py-1 ${summary.uncertain ? 'bg-amber-100 text-amber-800' : 'bg-slate-100'}`}>{summary.uncertain} low confidence</span>
-        {summary.duplicates > 0 && <span className="rounded bg-red-100 px-2 py-1 text-red-800">{summary.duplicates} duplicate file(s)</span>}
+        <span className="rounded-md bg-slate-100 px-2 py-1 font-medium text-slate-700 ring-1 ring-slate-200/70 ring-inset">{summary.documents} documents, {summary.fields} {data.not_checked ? 'fields read (none: not checked)' : 'OCR fields'}</span>
+        <span className={`rounded-md px-2 py-1 font-medium ring-1 ring-inset ${summary.mismatches ? 'bg-red-50 text-red-700 ring-red-200' : 'bg-emerald-50 text-emerald-700 ring-emerald-200'}`}>{summary.mismatches} mismatch{summary.mismatches === 1 ? '' : 'es'}</span>
+        <span className={`rounded-md px-2 py-1 font-medium ring-1 ring-inset ${summary.uncertain ? 'bg-amber-50 text-amber-800 ring-amber-200' : 'bg-slate-100 text-slate-700 ring-slate-200/70'}`}>{summary.uncertain} low confidence</span>
+        {summary.duplicates > 0 && <span className="rounded-md bg-red-50 px-2 py-1 font-medium text-red-700 ring-1 ring-red-200 ring-inset">{summary.duplicates} duplicate file(s)</span>}
       </div>
       {mismatches.length > 0 && (
-        <ul role="alert" className="space-y-1 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+        <ul role="alert" className="space-y-1 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900">
           {mismatches.map((m) => (
             <li key={`${m.document_id}-${m.field_name}`}>
               <button className="text-left underline-offset-2 hover:underline" onClick={() => setI(docs.findIndex((d) => d.document_id === m.document_id))}>
@@ -85,7 +85,7 @@ export default function DocumentViewer({ data }: { data: DocsResponse }) {
           const bad = d.fields.some((f) => f.status === 'mismatch')
           return (
             <button key={d.document_id} role="tab" aria-selected={k === i} onClick={() => setI(k)}
-              className={`-mb-px border-b-2 px-3 py-1.5 text-sm ${k === i ? 'border-slate-900 font-medium' : 'border-transparent text-slate-600 hover:text-slate-900'}`}>
+              className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium transition-colors duration-200 ${k === i ? 'border-brand-600 text-slate-900' : 'border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800'}`}>
               {d.doc_type}{bad && <span className="ml-1 text-red-600" aria-label="has mismatch">●</span>}
             </button>
           )
@@ -99,7 +99,7 @@ export default function DocumentViewer({ data }: { data: DocsResponse }) {
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
-            <thead><tr className="text-left text-xs uppercase text-slate-500"><th className="pl-2 pr-3">Field</th><th className="pr-3">OCR value</th><th className="pr-3">Conf.</th><th>Check against claim</th></tr></thead>
+            <thead><tr className="border-b border-slate-200 text-left text-[11px] font-semibold tracking-wider text-slate-500 uppercase"><th className="py-2 pr-3 pl-2">Field</th><th className="pr-3">OCR value</th><th className="pr-3">Conf.</th><th>Check against claim</th></tr></thead>
             <tbody>{doc.fields.map((f) => <FieldRow key={f.field_name} f={f} />)}</tbody>
           </table>
           {doc.fields.length === 0 && (

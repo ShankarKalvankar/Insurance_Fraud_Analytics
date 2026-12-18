@@ -4,7 +4,8 @@ import { api } from '../lib/api'
 import type { RunDetail } from '../lib/types'
 import RunView from '../components/RunView'
 import { RunTrace } from '../components/RunTrace'
-import { Card, ErrorBox, Spinner } from '../components/ui'
+import { Card, ErrorBox, PageHeader, Spinner } from '../components/ui'
+import { IconArrowLeft } from '../components/icons'
 
 export default function RunDetailPage() {
   const { runId = '' } = useParams()
@@ -14,17 +15,18 @@ export default function RunDetailPage() {
     const nf = (d.error as { status?: number }).status === 404
     return (
       <div className="space-y-3">
-        <Link to="/runs" className="text-sm text-sky-700 hover:underline">← Agent runs</Link>
-        {nf ? <p className="rounded border border-slate-200 bg-white p-6">Run <strong>{runId}</strong> was not found.</p> : <ErrorBox error={d.error} retry={() => d.refetch()} />}
+        <Link to="/runs" className="link inline-flex items-center gap-1 text-sm"><IconArrowLeft className="h-4 w-4" />Agent runs</Link>
+        {nf ? <p className="rounded-xl border border-slate-200 bg-white p-6">Run <strong>{runId}</strong> was not found.</p> : <ErrorBox error={d.error} retry={() => d.refetch()} />}
       </div>
     )
   }
   return (
-    <div className="space-y-4">
-      <Link to="/runs" className="text-sm text-sky-700 hover:underline">← Agent runs</Link>
-      <h1 className="text-xl font-semibold">Run {runId} <span className="text-base font-normal text-slate-500">on <Link className="text-sky-800 hover:underline" to={`/claims/${d.data.claim_id}`}>{d.data.claim_id}</Link></span></h1>
+    <div className="space-y-6">
+      <Link to="/runs" className="link inline-flex items-center gap-1 text-sm"><IconArrowLeft className="h-4 w-4" />Agent runs</Link>
+      <PageHeader title={<>Run {runId} <span className="text-base font-normal text-slate-500">on <Link className="link" to={`/claims/${d.data.claim_id}`}>{d.data.claim_id}</Link></span></>}
+        description="The agent's steps as they happened, its verdict, the person's decision and the case report." />
       <Card title="Progress, verdict and decision"><RunView key={runId} runId={runId} onChange={() => void d.refetch()} reportOpen /></Card>
-      <Card title="Node-by-node trace"><RunTrace steps={d.data.steps} /></Card>
+      <Card title="Node-by-node trace" bodyClassName="p-0"><RunTrace steps={d.data.steps} /></Card>
     </div>
   )
 }

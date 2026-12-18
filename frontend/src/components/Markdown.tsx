@@ -14,17 +14,17 @@ export default function Markdown({ text }: { text: string }) {
   let bullets: string[] = []
   const flush = (k: number) => {
     if (bullets.length) {
-      out.push(<ul key={`u${k}`} className="ml-5 list-disc space-y-0.5">{bullets.map((b, i) => <li key={i}>{inline(b)}</li>)}</ul>)
+      out.push(<ul key={`u${k}`} className="ml-5 list-disc space-y-1 marker:text-slate-400">{bullets.map((b, i) => <li key={i}>{inline(b)}</li>)}</ul>)
       bullets = []
     }
   }
   text.split('\n').forEach((line, k) => {
     if (line.startsWith('- ')) return void bullets.push(line.slice(2))
     flush(k)
-    if (line.startsWith('## ')) out.push(<h3 key={k} className="mt-3 text-sm font-semibold">{inline(line.slice(3))}</h3>)
-    else if (line.startsWith('# ')) out.push(<h2 key={k} className="text-base font-semibold">{inline(line.slice(2))}</h2>)
+    if (line.startsWith('## ')) out.push(<h3 key={k} className="mt-4 border-b border-slate-100 pb-1 text-[13px] font-semibold text-slate-900">{inline(line.slice(3))}</h3>)
+    else if (line.startsWith('# ')) out.push(<h2 key={k} className="text-base font-semibold text-slate-900">{inline(line.slice(2))}</h2>)
     else if (line.trim()) out.push(<p key={k}>{inline(line.trim())}</p>)
   })
   flush(-1)
-  return <div className="space-y-1 text-sm">{out}</div>
+  return <div className="space-y-1.5 text-sm leading-relaxed text-slate-700">{out}</div>
 }

@@ -6,33 +6,36 @@ import type { Paged, ReportHandoff, Run } from '../lib/types'
 import Pager from '../components/Pager'
 import { StatusBadge } from '../components/RunView'
 import { ACTION_LABEL, cap, duration } from '../lib/runUi'
-import { Empty, ErrorBox, RiskBadge, Spinner } from '../components/ui'
+import { Empty, ErrorBox, PageHeader, RiskBadge, Spinner } from '../components/ui'
 
 /** Reports sent to a person or team inside the app, newest first. */
 function SentReports() {
   const q = useQuery({ queryKey: ['reports-sent'], queryFn: () => api<{ items: ReportHandoff[] }>('/reports/sent?limit=50') })
   return (
-    <section aria-label="Sent reports" className="space-y-2">
-      <h2 className="text-base font-semibold">Sent reports</h2>
+    <section aria-label="Sent reports" className="space-y-3 pt-2">
+      <div>
+        <h2 className="text-lg font-semibold tracking-tight text-slate-900">Sent reports</h2>
+        <p className="text-sm text-slate-500">Case reports sent inside the app or by email, newest first.</p>
+      </div>
       {q.isPending && <Spinner rows={2} />}
       {q.isError && <ErrorBox error={q.error} retry={() => q.refetch()} />}
       {q.data && q.data.items.length === 0 && <Empty title="No reports sent yet.">Open a claim with a finished investigation and press Send on its case report.</Empty>}
       {q.data && q.data.items.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-              <tr><th className="px-3 py-2">Sent</th><th>Claim</th><th>Run</th><th>How</th><th>To</th><th>By</th><th className="pr-3">Note</th></tr>
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr><th>Sent</th><th>Claim</th><th>Run</th><th>How</th><th>To</th><th>By</th><th className="pr-3">Note</th></tr>
             </thead>
             <tbody>
               {q.data.items.map((h) => (
-                <tr key={h.id} className="border-t border-slate-100">
-                  <td className="px-3 py-2 tabular-nums whitespace-nowrap">{dateTime(h.sent_at)}</td>
-                  <td><Link className="hover:underline" to={`/claims/${h.claim_id}`}>{h.claim_id}</Link></td>
-                  <td><Link className="text-sky-800 hover:underline" to={`/runs/${h.run_id}`}>{h.run_id}</Link></td>
-                  <td>{h.channel === 'email' ? '✉ Email' : 'In app'}</td>
+                <tr key={h.id}>
+                  <td className="whitespace-nowrap text-slate-600 tabular-nums">{dateTime(h.sent_at)}</td>
+                  <td><Link className="link" to={`/claims/${h.claim_id}`}>{h.claim_id}</Link></td>
+                  <td><Link className="font-mono text-xs text-blue-700 hover:underline" to={`/runs/${h.run_id}`}>{h.run_id}</Link></td>
+                  <td>{h.channel === 'email' ? <span className="rounded-md bg-blue-50 px-1.5 py-0.5 text-xs font-medium text-blue-700 ring-1 ring-blue-200 ring-inset">✉ Email</span> : <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-slate-200 ring-inset">In app</span>}</td>
                   <td>{h.sent_to}</td>
                   <td>{h.sent_by}</td>
-                  <td className="pr-3 text-slate-600">{h.note || '—'}</td>
+                  <td className="max-w-xs text-slate-600">{h.note || '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -62,16 +65,15 @@ export default function Runs() {
     refetchInterval: 5000,
   })
   return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">Agent runs</h1>
-        <label className="text-sm">Status{' '}
-          <select value={status} onChange={(e) => set('status', e.target.value)} className="rounded border border-slate-300 bg-white px-2 py-1">
+    <div className="space-y-6">
+      <PageHeader title="Agent runs" description="Every investigation the agent has run: its status, verdict, how long it took, and who started it."
+        actions={
+        <label className="flex items-center gap-2 text-sm text-slate-600">Status{' '}
+          <select value={status} onChange={(e) => set('status', e.target.value)} className="field">
             <option value="">All</option>
             {STATUSES.map((s) => <option key={s} value={s}>{cap(s.replace(/_/g, ' '))}</option>)}
           </select>
-        </label>
-      </div>
+        </label>} />
       {q.isPending && <Spinner />}
       {q.isError && <ErrorBox error={q.error} retry={() => q.refetch()} />}
       {q.data && q.data.items.length === 0 && (
@@ -79,16 +81,16 @@ export default function Runs() {
       )}
       {q.data && q.data.items.length > 0 && (
         <>
-          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
-            <table className="w-full text-sm">
-              <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-                <tr><th className="px-3 py-2">Run</th><th>Claim</th><th>Status</th><th>Started</th><th>Duration</th><th>Verdict</th><th>Final action</th><th>By</th></tr>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr><th>Run</th><th>Claim</th><th>Status</th><th>Started</th><th>Duration</th><th>Verdict</th><th>Final action</th><th>By</th></tr>
               </thead>
               <tbody>
                 {q.data.items.map((r) => (
-                  <tr key={r.run_id} className="border-t border-slate-100 hover:bg-sky-50">
-                    <td className="px-3 py-2"><Link className="font-medium text-sky-800 hover:underline" to={`/runs/${r.run_id}`}>{r.run_id}</Link></td>
-                    <td><Link className="hover:underline" to={`/claims/${r.claim_id}`}>{r.claim_id}</Link></td>
+                  <tr key={r.run_id}>
+                    <td><Link className="font-mono text-xs font-medium text-blue-700 hover:underline" to={`/runs/${r.run_id}`}>{r.run_id}</Link></td>
+                    <td><Link className="text-slate-800 hover:text-blue-700 hover:underline" to={`/claims/${r.claim_id}`}>{r.claim_id}</Link></td>
                     <td><StatusBadge status={r.status} /></td>
                     <td className="tabular-nums">{dateTime(r.started_at)}</td>
                     <td className="tabular-nums">{duration(r)}</td>

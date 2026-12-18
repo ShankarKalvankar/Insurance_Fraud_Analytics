@@ -2,11 +2,74 @@
 
 /* Dark mode = `dark` class on <html> (see lib/theme.tsx). Every colour in the app uses Tailwind's palettes, so the
    dark theme flips each palette (50 <-> 950, 100 <-> 900, ...) and keeps the page code free of dark: variants.
-   Contrast was chosen so that text-slate-500 (muted text) stays readable on the dark surface. */
+   Contrast was chosen so that text-slate-500 (muted text) stays readable on the dark surface.
+   Exceptions that do NOT flip: `brand-*` solids (white text on them in both themes), the `shell-*` sidebar colours
+   (dark in both themes) and the `viz-*` chart series (their own validated dark steps below). */
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* brand: solid fills for primary actions, the same in both themes */
+  --color-brand-400: #60a5fa;
+  --color-brand-500: #3b82f6;
+  --color-brand-600: #2563eb;
+  --color-brand-700: #1d4ed8;
+  --color-on-brand: #ffffff;
+
+  /* app shell (sidebar): dark in both themes */
+  --color-shell: #0b1324;
+  --color-shell-raised: #131d35;
+  --color-shell-active: #1b2847;
+  --color-shell-line: #1c2741;
+  --color-shell-text: #9ba7c3;
+  --color-shell-muted: #64708d;
+  --color-shell-strong: #eef2ff;
+
+  /* chart series, checked with the dataviz palette validator (all checks pass):
+     light on #ffffff, dark on the dark card colour #0f172a (dark values in .dark below) */
+  --color-viz-1: #257de0;
+  --color-viz-2: #e0601c;
+  --color-viz-3: #00a07f;
+
+  --shadow-card: 0 1px 2px 0 rgb(15 23 42 / 0.05), 0 1px 3px 0 rgb(15 23 42 / 0.04);
+  --shadow-raised: 0 10px 24px -8px rgb(15 23 42 / 0.16), 0 4px 8px -4px rgb(15 23 42 / 0.08);
+  --shadow-panel: -16px 0 40px -12px rgb(15 23 42 / 0.28);
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  --animate-page-in: page-in 0.45s var(--ease-out-expo) both;
+  --animate-fade-up: fade-up 0.55s var(--ease-out-expo) both;
+  --animate-fade-in: fade-in 0.3s ease-out both;
+  --animate-scale-in: scale-in 0.28s var(--ease-out-expo) both;
+  --animate-slide-in-right: slide-in-right 0.4s var(--ease-out-expo) both;
+  --animate-slide-down: slide-down 0.3s var(--ease-out-expo) both;
+  --animate-grow-x: grow-x 0.9s var(--ease-out-expo) both;
+  --animate-pop: pop 0.45s var(--ease-spring) both;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-attention: attention 2.4s ease-in-out 3;
+  --animate-drift: drift 22s ease-in-out infinite alternate;
+  --animate-drift-slow: drift 30s ease-in-out infinite alternate-reverse;
+
+  @keyframes page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  @keyframes fade-up { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes scale-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
+  @keyframes slide-in-right { from { opacity: 0; transform: translateX(28px); } to { opacity: 1; transform: none; } }
+  @keyframes slide-down { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+  @keyframes grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+  @keyframes pop { from { opacity: 0; transform: scale(0.4); } to { opacity: 1; transform: none; } }
+  @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+  @keyframes toast-timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+  @keyframes attention { 0%, 100% { box-shadow: 0 0 0 0 rgb(245 158 11 / 0); } 50% { box-shadow: 0 0 0 6px rgb(245 158 11 / 0.22); } }
+  @keyframes drift { from { transform: translate3d(0, 0, 0) scale(1); } to { transform: translate3d(48px, -36px, 0) scale(1.18); } }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+  @keyframes live-ping { 75%, 100% { transform: scale(2.4); opacity: 0; } }
+}
+
 :root { color-scheme: light; }
-body { @apply bg-slate-50 text-slate-900 antialiased; }
 
 .dark {
   color-scheme: dark;
@@ -91,7 +154,105 @@ body { @apply bg-slate-50 text-slate-900 antialiased; }
   --color-blue-950: oklch(97% 0.014 254.604);
 }
 
-/* Skeleton shimmer; respects reduced-motion */
-@keyframes skeleton-pulse { 50% { opacity: 0.45; } }
-.skeleton { @apply rounded bg-slate-200; animation: skeleton-pulse 1.4s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+.dark {
+  --color-viz-1: #338ced;
+  --color-viz-2: #e76624;
+  --color-viz-3: #00a888;
+  --color-shell: #060b17;
+  --color-shell-raised: #0f1729;
+  --color-shell-active: #17223d;
+  --color-shell-line: #151f36;
+  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.35);
+  --shadow-raised: 0 12px 28px -10px rgb(0 0 0 / 0.6), 0 4px 10px -4px rgb(0 0 0 / 0.4);
+  --shadow-panel: -16px 0 48px -12px rgb(0 0 0 / 0.65);
+}
+
+@layer base {
+  html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; }
+  body { @apply bg-slate-50 font-sans text-[14px] leading-normal text-slate-900; }
+  h1, h2, h3 { letter-spacing: -0.011em; }
+  ::selection { background: rgb(37 99 235 / 0.2); }
+  :focus-visible { outline: 2px solid var(--color-brand-500); outline-offset: 2px; }
+  * { scrollbar-width: thin; scrollbar-color: var(--color-slate-300) transparent; }
+  code, kbd, pre { font-family: var(--font-mono); }
+  summary { cursor: pointer; }
+}
+
+@layer components {
+  /* buttons */
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap select-none
+      transition-[background-color,border-color,color,box-shadow,transform,opacity] duration-150 ease-out
+      active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50;
+  }
+  .btn-primary { @apply bg-brand-600 text-on-brand shadow-sm hover:bg-brand-700 hover:shadow-md; }
+  .btn-secondary { @apply border border-slate-300 bg-white text-slate-700 shadow-xs hover:border-slate-400 hover:bg-slate-50 hover:text-slate-900; }
+  .btn-ghost { @apply text-slate-600 hover:bg-slate-100 hover:text-slate-900; }
+  .btn-danger { @apply bg-red-600 text-white shadow-sm hover:bg-red-700; }
+  .btn-danger-outline { @apply border border-red-200 bg-white text-red-700 hover:border-red-300 hover:bg-red-50; }
+  .btn-sm { @apply gap-1 rounded-md px-2 py-1 text-xs; }
+  .btn-icon { @apply grid h-9 w-9 place-items-center rounded-lg p-0 text-slate-500 hover:bg-slate-100 hover:text-slate-900; }
+
+  /* form controls */
+  .field {
+    @apply rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 shadow-xs transition-[border-color,box-shadow] duration-150
+      placeholder:text-slate-400 hover:border-slate-400 focus:border-brand-500 focus:ring-3 focus:ring-brand-500/20 focus:outline-none
+      disabled:cursor-not-allowed disabled:opacity-60;
+  }
+  .label { @apply text-[13px] font-medium text-slate-700; }
+
+  .link { @apply font-medium text-blue-700 underline-offset-2 transition-colors hover:text-blue-800 hover:underline; }
+
+  /* small caps heading inside cards and panels */
+  .eyebrow { @apply text-[11px] font-semibold tracking-wider text-slate-500 uppercase; }
+
+  /* tables */
+  .data-table { @apply w-full text-sm; }
+  .data-table thead th {
+    @apply border-b border-slate-200 bg-slate-50/80 px-3 py-2.5 text-left text-[11px] font-semibold tracking-wider whitespace-nowrap text-slate-500 uppercase first:pl-4 last:pr-4;
+  }
+  .data-table tbody td { @apply px-3 py-2.5 first:pl-4 last:pr-4; }
+  .data-table tbody tr { @apply border-t border-slate-100 transition-colors duration-150 first:border-t-0 hover:bg-slate-50/80; }
+
+  .table-wrap { @apply overflow-x-auto rounded-xl border border-slate-200/80 bg-white shadow-card; }
+
+  /* skeleton: a soft shimmer (still under reduced motion) */
+  .skeleton {
+    @apply rounded-md;
+    background: linear-gradient(90deg, var(--color-slate-200) 25%, var(--color-slate-100) 50%, var(--color-slate-200) 75%);
+    background-size: 200% 100%;
+    animation: var(--animate-shimmer);
+  }
+
+  /* children enter one after another */
+  .stagger > * { animation: var(--animate-fade-up); }
+  .stagger > *:nth-child(2) { animation-delay: 60ms; }
+  .stagger > *:nth-child(3) { animation-delay: 120ms; }
+  .stagger > *:nth-child(4) { animation-delay: 180ms; }
+  .stagger > *:nth-child(5) { animation-delay: 240ms; }
+  .stagger > *:nth-child(6) { animation-delay: 300ms; }
+  .stagger > *:nth-child(7) { animation-delay: 360ms; }
+  .stagger > *:nth-child(n + 8) { animation-delay: 420ms; }
+
+  /* a line that draws itself (needs pathLength="1" on the path) */
+  .draw-in { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 1.2s var(--ease-out-expo) 0.15s forwards; }
+
+  /* "live" dot */
+  .live-dot { @apply relative inline-flex h-2 w-2 rounded-full bg-emerald-500; }
+  .live-dot::after { content: ""; @apply absolute inset-0 rounded-full bg-emerald-500; animation: live-ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite; }
+
+  /* the case report */
+  .prose-report h2 { @apply text-base font-semibold text-slate-900; }
+  .prose-report h3 { @apply mt-4 border-b border-slate-100 pb-1 text-[13px] font-semibold text-slate-800; }
+}
+
+/* Motion is decoration only: with "reduce motion" on, everything appears at once. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}

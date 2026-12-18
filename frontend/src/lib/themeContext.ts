@@ -20,9 +20,19 @@ export function initialTheme(): Theme {
   return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
-/** Chart colours cannot use Tailwind classes, so they follow the theme here. */
+/**
+ * Chart colours cannot use Tailwind classes, so they follow the theme here. Series 1-3 (blue, orange, teal) are the
+ * validated `--color-viz-*` steps from index.css (dataviz validator: all checks pass on #ffffff / #0f172a). Grid and
+ * axes are recessive hairlines; reference lines use the secondary ink.
+ */
 export function chartColors(theme: Theme) {
   return theme === 'dark'
-    ? { grid: '#334155', axis: '#94a3b8', blue: '#60a5fa', orange: '#fb923c', green: '#34d399', purple: '#c084fc', grey: '#94a3b8', tipBg: '#0f172a', tipBorder: '#334155', tipText: '#e2e8f0' }
-    : { grid: '#e2e8f0', axis: '#64748b', blue: '#2563eb', orange: '#ea580c', green: '#059669', purple: '#7c3aed', grey: '#64748b', tipBg: '#ffffff', tipBorder: '#cbd5e1', tipText: '#0f172a' }
+    ? { grid: '#1e293b', axis: '#94a3b8', baseline: '#334155', blue: '#338ced', orange: '#e76624', teal: '#00a888', grey: '#94a3b8', surface: '#0f172a', tipBg: '#0f172a', tipBorder: '#334155', tipText: '#e2e8f0', track: '#1e293b' }
+    : { grid: '#e9edf3', axis: '#64748b', baseline: '#cbd5e1', blue: '#257de0', orange: '#e0601c', teal: '#00a07f', grey: '#64748b', surface: '#ffffff', tipBg: '#ffffff', tipBorder: '#e2e8f0', tipText: '#0f172a', track: '#eef2f7' }
 }
+
+/** Tooltip box for Recharts, matching the cards. */
+export const tipStyle = (C: ReturnType<typeof chartColors>) => ({
+  background: C.tipBg, border: `1px solid ${C.tipBorder}`, borderRadius: 10, color: C.tipText, fontSize: 12,
+  boxShadow: '0 10px 24px -8px rgb(15 23 42 / 0.25)', padding: '8px 10px',
+})

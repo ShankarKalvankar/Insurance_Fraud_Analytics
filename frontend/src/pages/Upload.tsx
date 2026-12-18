@@ -6,18 +6,19 @@ import type { UploadError, UploadInfo, UploadSchema } from '../lib/types'
 import ClaimPanel from '../components/ClaimPanel'
 import UploadResults from '../components/UploadResults'
 import { useToast } from '../components/toastContext'
-import { Card, Empty, ErrorBox, Spinner } from '../components/ui'
+import { Card, Empty, ErrorBox, PageHeader, Spinner } from '../components/ui'
+import { IconUpload } from '../components/icons'
 
 type Mode = 'batch' | 'single'
-const input = 'w-full rounded border border-slate-300 bg-white px-2 py-1 text-sm'
+const input = 'field w-full'
 
 function Templates() {
   const toast = useToast()
   const get = (path: string, name: string) => () => downloadFile(path, name).catch((e) => toast('error', e.message))
-  const btn = 'rounded border border-slate-300 bg-white px-2 py-1 text-sm hover:bg-slate-100'
+  const btn = 'btn btn-secondary btn-sm'
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
-      <span className="text-slate-600">Start from:</span>
+      <span className="eyebrow mr-1">Start from</span>
       <button className={btn} onClick={get('/uploads/template?format=csv', 'claims_upload_template.csv')}>Template (CSV)</button>
       <button className={btn} onClick={get('/uploads/template?format=xlsx', 'claims_upload_template.xlsx')}>Template (Excel)</button>
       <button className={btn} onClick={get('/uploads/sample?kind=valid', 'upload_sample_claims.csv')}>Sample file</button>
@@ -53,18 +54,26 @@ function BatchForm({ schema, onDone }: { schema: UploadSchema; onDone: (id: stri
     }
   }
   return (
-    <form onSubmit={submit} className="space-y-3">
+    <form onSubmit={submit} className="space-y-4">
       <Templates />
       <div className="flex flex-wrap items-center gap-3">
-        <label className="text-sm">Spreadsheet
-          <input ref={ref} type="file" accept=".csv,.xlsx" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setError(null) }} className="ml-2 text-sm" />
+        <label className={`group flex min-w-72 flex-1 cursor-pointer items-center gap-4 rounded-xl border-2 border-dashed p-4 text-sm transition-colors duration-200 ${file ? 'border-blue-300 bg-blue-50/50' : 'border-slate-300 bg-slate-50/50 hover:border-slate-400 hover:bg-slate-50'}`}>
+          <span aria-hidden="true" className={`grid h-10 w-10 shrink-0 place-items-center rounded-lg transition-colors ${file ? 'bg-blue-100 text-blue-700' : 'bg-white text-slate-500 ring-1 ring-slate-200 group-hover:text-slate-700'}`}><IconUpload /></span>
+          <span className="min-w-0">
+            <span className="block font-medium text-slate-800">Spreadsheet</span>
+            <input ref={ref} type="file" accept=".csv,.xlsx" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setError(null) }}
+              className="mt-1 block max-w-full text-xs text-slate-600 file:mr-3 file:rounded-md file:border-0 file:bg-white file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-slate-700 file:shadow-xs file:ring-1 file:ring-slate-200 hover:file:bg-slate-50" />
+          </span>
         </label>
-        <button type="submit" disabled={busy || !file} className="rounded bg-slate-900 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">{busy ? 'Uploading…' : 'Upload and score'}</button>
+        <button type="submit" disabled={busy || !file} className="btn btn-primary px-4 py-2">
+          {busy && <span aria-hidden="true" className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />}
+          {busy ? 'Uploading…' : 'Upload and score'}
+        </button>
       </div>
       <p className="text-xs text-slate-500">
         CSV or XLSX, up to {schema.limits.spreadsheet_mb} MB and {schema.limits.rows.toLocaleString('en-IN')} rows. Required columns: {schema.columns.filter((c) => c.required).map((c) => c.name).join(', ')}. Dates are YYYY-MM-DD. Formulas are not accepted.
       </p>
-      {error && <p role="alert" className="rounded border border-red-200 bg-red-50 p-2 text-sm text-red-900">The file was not accepted: {error}</p>}
+      {error && <p role="alert" className="animate-slide-down rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">The file was not accepted: {error}</p>}
     </form>
   )
 }
@@ -116,37 +125,38 @@ function SingleForm({ schema, onDone }: { schema: UploadSchema; onDone: (id: str
   }
 
   return (
-    <form onSubmit={submit} className="space-y-3" noValidate>
-      <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+    <form onSubmit={submit} className="space-y-4" noValidate>
+      <div className="grid gap-x-4 gap-y-3 md:grid-cols-2 lg:grid-cols-3">
         {schema.columns.map((c) => {
           const id = `f-${c.name}`
           const isDate = c.type === 'date' || c.type === 'datetime'
           return (
             <div key={c.name}>
-              <label htmlFor={id} className="block text-sm font-medium">{c.name.replace(/_/g, ' ')}{c.required && <span aria-hidden="true" className="text-red-600"> *</span>}</label>
+              <label htmlFor={id} className="label block first-letter:uppercase">{c.name.replace(/_/g, ' ')}{c.required && <span aria-hidden="true" className="text-red-600"> *</span>}</label>
               <input id={id} name={c.name} type={isDate ? 'date' : 'text'} inputMode={c.type === 'amount' ? 'decimal' : undefined}
                 placeholder={isDate ? undefined : c.example} required={c.required} aria-required={c.required} aria-invalid={!!errs[c.name]} aria-describedby={`${id}-help`}
-                value={vals[c.name] ?? ''} onChange={(e) => setVals({ ...vals, [c.name]: e.target.value })} className={`${input} ${errs[c.name] ? 'border-red-500' : ''}`} />
+                value={vals[c.name] ?? ''} onChange={(e) => setVals({ ...vals, [c.name]: e.target.value })} className={`${input} mt-1 ${errs[c.name] ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20' : ''}`} />
               <p id={`${id}-help`} className="mt-0.5 text-xs text-slate-500">{errs[c.name] ? <span role="alert" className="text-red-700">✕ {errs[c.name]}</span> : c.description}</p>
             </div>
           )
         })}
       </div>
-      <fieldset className="space-y-2 rounded border border-dashed border-slate-300 p-3">
-        <legend className="px-1 text-sm font-medium">Documents (optional)</legend>
-        <input type="file" multiple accept=".pdf,.png,.jpg,.jpeg" aria-label="Documents" onChange={(e) => pick(e.target.files)} className="text-sm" />
+      <fieldset className="space-y-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/50 p-4">
+        <legend className="px-1 text-sm font-medium text-slate-700">Documents (optional)</legend>
+        <input type="file" multiple accept=".pdf,.png,.jpg,.jpeg" aria-label="Documents" onChange={(e) => pick(e.target.files)}
+          className="text-xs text-slate-600 file:mr-3 file:rounded-md file:border-0 file:bg-white file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-slate-700 file:shadow-xs file:ring-1 file:ring-slate-200 hover:file:bg-slate-50" />
         <p className="text-xs text-slate-500">PDF, PNG or JPG, up to {schema.limits.document_mb} MB each, at most {schema.limits.documents_per_claim}: itemized bill, discharge summary, diagnostic report.</p>
         {picked.map((p, i) => (
-          <div key={p.file.name} className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="min-w-0 truncate">{p.file.name}</span>
-            <select aria-label={`Type of ${p.file.name}`} value={p.type} onChange={(e) => setPicked(picked.map((x, j) => (j === i ? { ...x, type: e.target.value } : x)))} className="rounded border border-slate-300 bg-white px-1 py-0.5 text-xs">
+          <div key={p.file.name} className="animate-fade-in flex flex-wrap items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-sm ring-1 ring-slate-200">
+            <span className="min-w-0 truncate text-slate-700">{p.file.name}</span>
+            <select aria-label={`Type of ${p.file.name}`} value={p.type} onChange={(e) => setPicked(picked.map((x, j) => (j === i ? { ...x, type: e.target.value } : x)))} className="field ml-auto px-1.5 py-0.5 text-xs">
               {schema.document_types.map((t) => <option key={t}>{t}</option>)}
             </select>
           </div>
         ))}
       </fieldset>
-      {msg && <p role="alert" className="rounded border border-red-200 bg-red-50 p-2 text-sm text-red-900">{msg}</p>}
-      <button type="submit" disabled={busy} className="rounded bg-slate-900 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">{busy ? 'Uploading…' : 'Submit claim'}</button>
+      {msg && <p role="alert" className="animate-slide-down rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">{msg}</p>}
+      <button type="submit" disabled={busy} className="btn btn-primary px-4 py-2">{busy ? 'Uploading…' : 'Submit claim'}</button>
     </form>
   )
 }
@@ -169,32 +179,32 @@ function DeleteCell({ u, onDeleted }: { u: UploadInfo; onDeleted: (id: string) =
       setBusy(false)
     }
   }
-  const btn = 'rounded border px-2 py-0.5 text-xs'
-  if (!ask) return <button onClick={() => setAsk(true)} aria-label={`Delete ${what}`} className={`${btn} border-slate-300 text-red-700 hover:bg-red-50`}>Delete</button>
+  const btn = 'btn btn-sm'
+  if (!ask) return <button onClick={() => setAsk(true)} aria-label={`Delete ${what}`} className={`${btn} btn-danger-outline`}>Delete</button>
   return (
-    <span role="group" aria-label={`Confirm delete ${what}`} className="inline-flex gap-1">
-      <button onClick={remove} disabled={busy} className={`${btn} border-red-600 bg-red-600 text-white disabled:opacity-50`}>{busy ? 'Deleting…' : 'Confirm'}</button>
-      <button onClick={() => setAsk(false)} disabled={busy} className={`${btn} border-slate-300`}>Cancel</button>
+    <span role="group" aria-label={`Confirm delete ${what}`} className="animate-scale-in inline-flex gap-1">
+      <button onClick={remove} disabled={busy} className={`${btn} btn-danger`}>{busy ? 'Deleting…' : 'Confirm'}</button>
+      <button onClick={() => setAsk(false)} disabled={busy} className={`${btn} btn-secondary`}>Cancel</button>
     </span>
   )
 }
 
 function History({ selected, onSelect, onDeleted }: { selected: string | null; onSelect: (id: string) => void; onDeleted: (id: string) => void }) {
   const q = useQuery({ queryKey: ['uploads', 'list'], queryFn: () => api<{ items: UploadInfo[]; total: number }>('/uploads?page_size=25'), refetchInterval: 5000 })
-  if (q.isPending) return <Spinner rows={3} text="Loading upload history…" />
-  if (q.isError) return <ErrorBox error={q.error} retry={() => q.refetch()} />
-  if (!q.data.items.length) return <Empty title="No uploads yet.">Upload the sample file to see claims scored here.</Empty>
+  if (q.isPending) return <div className="p-5"><Spinner rows={3} text="Loading upload history…" /></div>
+  if (q.isError) return <div className="p-5"><ErrorBox error={q.error} retry={() => q.refetch()} /></div>
+  if (!q.data.items.length) return <div className="p-5"><Empty title="No uploads yet.">Upload the sample file to see claims scored here.</Empty></div>
   return (
-    <div className="overflow-x-auto rounded border border-slate-200">
-      <table className="w-full text-sm">
-        <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-          <tr><th className="px-3 py-2">When</th><th>Source</th><th>Stage</th><th className="text-right">Accepted</th><th className="text-right">Rejected</th><th className="text-right">▲ High</th><th className="text-right">◆ Medium</th><th className="text-right">● Low</th><th className="text-right">Limited</th><th className="pr-3 text-right">Delete</th></tr>
+    <div className="overflow-x-auto">
+      <table className="data-table">
+        <thead>
+          <tr><th>When</th><th>Source</th><th>Stage</th><th className="text-right">Accepted</th><th className="text-right">Rejected</th><th className="text-right">▲ High</th><th className="text-right">◆ Medium</th><th className="text-right">● Low</th><th className="text-right">Limited</th><th className="text-right">Delete</th></tr>
         </thead>
         <tbody>
           {q.data.items.map((u) => (
-            <tr key={u.upload_id} className={`border-t border-slate-100 ${selected === u.upload_id ? 'bg-sky-50' : ''}`}>
-              <td className="px-3 py-2 whitespace-nowrap">{dateTime(u.created_at)}</td>
-              <td><button onClick={() => onSelect(u.upload_id)} aria-pressed={selected === u.upload_id} className="text-left font-medium text-sky-700 hover:underline">{u.kind === 'single' ? 'Single claim' : u.file_name}</button> <span className="text-xs text-slate-500">{u.upload_id}</span></td>
+            <tr key={u.upload_id} className={selected === u.upload_id ? 'bg-blue-50 shadow-[inset_3px_0_0_var(--color-brand-600)]' : ''}>
+              <td className="whitespace-nowrap text-slate-600">{dateTime(u.created_at)}</td>
+              <td><button onClick={() => onSelect(u.upload_id)} aria-pressed={selected === u.upload_id} className="link text-left">{u.kind === 'single' ? 'Single claim' : u.file_name}</button> <span className="font-mono text-[11px] text-slate-500">{u.upload_id}</span></td>
               <td>{u.stage}</td>
               <td className="text-right tabular-nums">{u.rows_accepted}</td>
               <td className={`text-right tabular-nums ${u.rows_rejected ? 'font-medium text-red-700' : ''}`}>{u.rows_rejected}</td>
@@ -202,7 +212,7 @@ function History({ selected, onSelect, onDeleted }: { selected: string | null; o
               <td className="text-right tabular-nums">{u.medium}</td>
               <td className="text-right tabular-nums">{u.low}</td>
               <td className="text-right tabular-nums">{u.limited_data}</td>
-              <td className="pr-3 text-right whitespace-nowrap"><DeleteCell u={u} onDeleted={onDeleted} /></td>
+              <td className="text-right whitespace-nowrap"><DeleteCell u={u} onDeleted={onDeleted} /></td>
             </tr>
           ))}
         </tbody>
@@ -229,16 +239,13 @@ export default function Upload() {
     if (selected === id) { setSelected(null); setPanel(null) }
     void qc.invalidateQueries({ queryKey: ['uploads'] })
   }
-  const tab = (m: Mode) => `-mb-px border-b-2 px-4 py-2 text-sm ${mode === m ? 'border-slate-900 font-medium' : 'border-transparent text-slate-600 hover:text-slate-900'}`
+  const tab = (m: Mode) => `-mb-px border-b-2 px-4 py-2.5 text-sm font-medium transition-colors duration-200 ${mode === m ? 'border-brand-600 text-slate-900' : 'border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800'}`
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-semibold">Upload claims</h1>
-        <p className="mt-1 text-sm text-slate-600">New claims are scored with the same model and rules as the warehouse claims, then explained. They stay in the app's own storage: they are never written to the warehouse.</p>
-      </div>
+    <div className="space-y-6">
+      <PageHeader title="Upload claims" description="New claims are scored with the same model and rules as the warehouse claims, then explained. They stay in the app's own storage: they are never written to the warehouse." />
       <Card>
-        <div role="tablist" aria-label="Upload mode" className="mb-4 flex gap-1 border-b border-slate-200">
+        <div role="tablist" aria-label="Upload mode" className="-mx-5 -mt-5 mb-5 flex gap-1 border-b border-slate-200 px-3">
           <button role="tab" aria-selected={mode === 'batch'} className={tab('batch')} onClick={() => setMode('batch')}>Batch (CSV or Excel)</button>
           <button role="tab" aria-selected={mode === 'single'} className={tab('single')} onClick={() => setMode('single')}>Single claim</button>
         </div>
@@ -251,7 +258,7 @@ export default function Upload() {
 
       {selected && <UploadResults key={selected} uploadId={selected} onOpen={setPanel} selected={panel} />}
 
-      <Card title="Upload history"><History selected={selected} onSelect={setSelected} onDeleted={deleted} /></Card>
+      <Card title="Upload history" subtitle="Click a file to see its claims; Delete removes an upload that has no recorded decision." bodyClassName="p-0"><History selected={selected} onSelect={setSelected} onDeleted={deleted} /></Card>
       {panel && <ClaimPanel claimId={panel} onClose={() => setPanel(null)} />}
     </div>
   )

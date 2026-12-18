@@ -6,7 +6,8 @@ import type { ClaimDetail as Detail, ClaimEvent, DocsResponse } from '../lib/typ
 import AgentPanel from '../components/AgentPanel'
 import DocumentViewer from '../components/DocumentViewer'
 import { RuleFactors, ShapBars, Timeline } from '../components/Explain'
-import { Card, ErrorBox, KV, RiskBadge, Spinner } from '../components/ui'
+import { Badge, Card, ErrorBox, KV, RiskBadge, Spinner } from '../components/ui'
+import { IconArrowLeft } from '../components/icons'
 
 export default function ClaimDetail() {
   const { claimId = '' } = useParams()
@@ -20,8 +21,8 @@ export default function ClaimDetail() {
     const notFound = (d.error as { status?: number }).status === 404
     return (
       <div className="space-y-3">
-        <Link to="/claims" className="text-sm text-sky-700 hover:underline">← Claims queue</Link>
-        {notFound ? <p className="rounded border border-slate-200 bg-white p-6">Claim <strong>{claimId}</strong> was not found.</p> : <ErrorBox error={d.error} retry={() => d.refetch()} />}
+        <Link to="/claims" className="link inline-flex items-center gap-1 text-sm"><IconArrowLeft className="h-4 w-4" />Claims queue</Link>
+        {notFound ? <p className="rounded-xl border border-slate-200 bg-white p-6">Claim <strong>{claimId}</strong> was not found.</p> : <ErrorBox error={d.error} retry={() => d.refetch()} />}
       </div>
     )
   }
@@ -29,26 +30,29 @@ export default function ClaimDetail() {
   const s = (v: unknown) => (v == null ? null : String(v))
 
   return (
-    <div className="space-y-5">
-      <Link to="/claims" className="text-sm text-sky-700 hover:underline">← Claims queue</Link>
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-xl font-semibold">{claimId}</h1>
-        <RiskBadge band={scores?.risk_band} />
-        {d.data.is_upload && <span className="rounded bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">Uploaded claim ({d.data.upload?.upload_id})</span>}
-        {d.data.upload?.limited_data && <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">⚠ Limited data</span>}
-        {d.data.is_live_arrival && <span className="rounded bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800">Live arrival, not yet in the warehouse</span>}
-        <span className="rounded bg-slate-100 px-2 py-0.5 text-xs">{s(claim.claim_status)}</span>
-        {scores?.flagged && <span className="text-sm text-red-700">Flagged for review</span>}
+    <div className="space-y-6">
+      <Link to="/claims" className="link inline-flex items-center gap-1 text-sm"><IconArrowLeft className="h-4 w-4" />Claims queue</Link>
+      <div className="space-y-2">
+        <div className="eyebrow">Claim</div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">{claimId}</h1>
+          <RiskBadge band={scores?.risk_band} />
+          {d.data.is_upload && <Badge tone="blue">Uploaded claim ({d.data.upload?.upload_id})</Badge>}
+          {d.data.upload?.limited_data && <Badge tone="amber">⚠ Limited data</Badge>}
+          {d.data.is_live_arrival && <Badge tone="blue">Live arrival, not yet in the warehouse</Badge>}
+          <Badge>{s(claim.claim_status)}</Badge>
+          {scores?.flagged && <span className="text-sm font-medium text-red-700">Flagged for review</span>}
+        </div>
       </div>
 
       {d.data.upload?.limited_data && (
-        <div role="note" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+        <div role="note" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
           <p className="font-medium">⚠ Limited data: some inputs were not available, so documented defaults were used for this score.</p>
           <ul className="ml-4 mt-1 list-disc text-xs">{d.data.upload.limited_reasons.map((r) => <li key={r}>{r}</li>)}</ul>
         </div>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="stagger grid gap-6 lg:grid-cols-3">
         <Card title="Claim">
           <KV items={[
             ['Line of business', s(claim.lob)],
@@ -93,7 +97,7 @@ export default function ClaimDetail() {
         </Card>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid gap-6 lg:grid-cols-3">
         <Card title="Rule factors"><RuleFactors factors={d.data.rule_factors} /></Card>
         <Card title="SHAP reasons (top drivers of the ML score)">
           <ShapBars reasons={d.data.shap_reasons} />
@@ -106,9 +110,9 @@ export default function ClaimDetail() {
 
       {alerts.length > 0 && (
         <Card title="Alerts">
-          <ul className="space-y-1 text-sm">
+          <ul className="space-y-2 text-sm">
             {alerts.map((a) => (
-              <li key={a.alert_id}><RiskBadge band={a.severity} /> <span className="ml-1">{a.message}</span> <span className="text-xs text-slate-500">· {a.acknowledged ? 'acknowledged' : 'open'}</span></li>
+              <li key={a.alert_id} className="flex flex-wrap items-center gap-2"><RiskBadge band={a.severity} /> <span className="text-slate-800">{a.message}</span> <span className="text-xs text-slate-500">· {a.acknowledged ? 'acknowledged' : 'open'}</span></li>
             ))}
           </ul>
         </Card>

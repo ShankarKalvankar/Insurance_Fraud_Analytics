@@ -6,7 +6,8 @@ import { api } from '../lib/api'
 import { activeFilterCount, apiQuery, parseFilters, toSearchParams, type ClaimFilters } from '../lib/claimFilters'
 import { num, rupees, shortDate } from '../lib/format'
 import type { ClaimRow, Overview, Page } from '../lib/types'
-import { Empty, ErrorBox, RiskBadge } from '../components/ui'
+import { Empty, ErrorBox, PageHeader, RiskBadge } from '../components/ui'
+import { IconSearch } from '../components/icons'
 import ClaimPanel from '../components/ClaimPanel'
 
 const PAGE_SIZE = 200
@@ -18,7 +19,7 @@ const LOBS = ['Health', 'Motor', 'Fire']
 interface Col { key: string; title: string; width: string; sort?: string; right?: boolean; cell: (r: ClaimRow) => React.ReactNode }
 
 const COLS: Col[] = [
-  { key: 'id', title: 'Claim', width: '10rem', sort: 'claim_id', cell: (r) => <span className="font-medium">{r.claim_id}</span> },
+  { key: 'id', title: 'Claim', width: '10rem', sort: 'claim_id', cell: (r) => <span className="font-medium text-slate-900">{r.claim_id}</span> },
   { key: 'lob', title: 'Line', width: '4.5rem', sort: 'lob', cell: (r) => r.lob },
   { key: 'date', title: 'Submitted', width: '6.5rem', sort: 'submission_date', cell: (r) => shortDate(r.submission_date) },
   { key: 'hosp', title: 'Hospital', width: '5.5rem', sort: 'hospital_id', cell: (r) => (r.hospital_id ? `${r.hospital_id}${r.hospital_on_watchlist ? ' ⚑' : ''}` : '—') },
@@ -29,7 +30,7 @@ const COLS: Col[] = [
   { key: 'hyb', title: 'Hybrid', width: '5rem', sort: 'hybrid_score', right: true, cell: (r) => num(r.hybrid_score, 1) },
   { key: 'band', title: 'Risk', width: '6.5rem', sort: 'risk_band', cell: (r) => <RiskBadge band={r.risk_band} /> },
   { key: 'status', title: 'Status', width: '7rem', sort: 'claim_status', cell: (r) => r.claim_status },
-  { key: 'alerts', title: 'Alerts', width: '4rem', sort: 'alert_count', right: true, cell: (r) => (r.alert_count ? r.alert_count : '') },
+  { key: 'alerts', title: 'Alerts', width: '4rem', sort: 'alert_count', right: true, cell: (r) => (r.alert_count ? <span className="inline-grid h-5 min-w-5 place-items-center rounded-full bg-amber-100 px-1.5 text-[11px] font-semibold text-amber-800">{r.alert_count}</span> : '') },
 ]
 const GRID = COLS.map((c) => c.width).join(' ')
 const MIN_W = `calc(${COLS.map((c) => c.width).join(' + ')} + 2rem)`
@@ -71,22 +72,23 @@ export default function Claims() {
     update(f.sort === key ? { order: f.order === 'asc' ? 'desc' : 'asc' } : { sort: key, order: 'desc' })
 
   return (
-    <div className="space-y-3">
-      <div className="flex items-baseline justify-between">
-        <h1 className="text-xl font-semibold">Claims queue</h1>
-        <span className="text-sm text-slate-500" aria-live="polite">
-          {first.isPending ? 'Loading…' : `${num(total)} claim${total === 1 ? '' : 's'}`}
-          {first.isFetching && !first.isPending ? ' · updating…' : ''}
-        </span>
-      </div>
+    <div className="space-y-4">
+      <PageHeader title="Claims queue" description="Every claim with its scores, newest first. Filter, sort by any column, and open a claim to see why it was scored that way."
+        actions={
+          <span className="inline-flex items-center gap-2 rounded-full bg-white px-3 py-1 text-sm text-slate-600 shadow-xs ring-1 ring-slate-200" aria-live="polite">
+            {first.isFetching && <span aria-hidden="true" className="h-3 w-3 animate-spin rounded-full border-2 border-slate-300 border-t-brand-600" />}
+            {first.isPending ? 'Loading…' : `${num(total)} claim${total === 1 ? '' : 's'}`}
+            {first.isFetching && !first.isPending ? ' · updating…' : ''}
+          </span>
+        } />
       <Filters f={f} update={update} onClear={() => setParams({}, { replace: true })} />
       {first.isError && <ErrorBox error={first.error} retry={() => first.refetch()} />}
-      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
+      <div className="table-wrap">
         <div style={{ minWidth: MIN_W }}>
-          <div role="row" className="grid gap-x-2 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs font-semibold uppercase text-slate-500" style={{ gridTemplateColumns: GRID }}>
+          <div role="row" className="grid gap-x-2 border-b border-slate-200 bg-slate-50/80 px-4 py-2.5 text-[11px] font-semibold tracking-wider text-slate-500 uppercase" style={{ gridTemplateColumns: GRID }}>
             {COLS.map((c) => (
               <button key={c.key} onClick={() => c.sort && toggleSort(c.sort)} aria-sort={c.sort === f.sort ? (f.order === 'asc' ? 'ascending' : 'descending') : undefined}
-                className={`truncate uppercase hover:text-slate-900 ${c.right ? 'text-right' : 'text-left'}`}>
+                className={`truncate tracking-wider uppercase transition-colors hover:text-slate-900 ${c.sort === f.sort ? 'text-slate-900' : ''} ${c.right ? 'text-right' : 'text-left'}`}>
                 {c.title}{c.sort === f.sort ? (f.order === 'asc' ? ' ▲' : ' ▼') : ''}
               </button>
             ))}
@@ -101,10 +103,10 @@ export default function Claims() {
                     aria-selected={!!r && panel === r.claim_id}
                     onClick={() => r && setPanel(r.claim_id)}
                     onKeyDown={(e) => { if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setPanel(r.claim_id) } }}
-                    className={`absolute left-0 grid w-full items-center gap-x-2 border-b border-slate-100 px-4 text-sm ${r ? 'cursor-pointer hover:bg-sky-50 focus:bg-sky-50 focus:outline-none' : ''} ${r && panel === r.claim_id ? 'bg-sky-50' : ''}`}
+                    className={`absolute left-0 grid w-full items-center gap-x-2 border-b border-slate-100 px-4 text-sm text-slate-700 transition-colors duration-150 ${r ? 'cursor-pointer hover:bg-slate-50 focus:bg-blue-50/60 focus:outline-none' : ''} ${r && panel === r.claim_id ? 'bg-blue-50 shadow-[inset_3px_0_0_var(--color-brand-600)]' : ''}`}
                     style={{ height: ROW_H, transform: `translateY(${it.start}px)`, gridTemplateColumns: GRID }}>
                     {r ? COLS.map((c) => <div key={c.key} role="cell" className={`truncate ${c.right ? 'text-right tabular-nums' : ''}`}>{c.cell(r)}</div>)
-                       : <div className="col-span-full h-3 animate-pulse rounded bg-slate-100" />}
+                       : <div className="skeleton col-span-full h-3" />}
                   </div>
                 )
               })}
@@ -135,12 +137,15 @@ function Filters({ f, update, onClear }: { f: ClaimFilters; update: (p: Partial<
   const toggle = (key: 'risk' | 'status' | 'lob', v: string) =>
     update({ [key]: f[key].includes(v) ? f[key].filter((x) => x !== v) : [...f[key], v] })
   const n = activeFilterCount(f)
-  const sel = 'rounded border border-slate-300 bg-white px-2 py-1 text-sm'
+  const sel = 'field'
 
   return (
-    <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 shadow-sm">
+    <div className="space-y-3 rounded-xl border border-slate-200/80 bg-white p-4 shadow-card">
       <div className="flex flex-wrap items-center gap-2">
-        <input type="search" aria-label="Search" placeholder="Search claim, policy or claimant" value={text} onChange={(e) => setDraft(e.target.value)} className={`${sel} w-64`} />
+        <div className="relative">
+          <IconSearch className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input type="search" aria-label="Search" placeholder="Search claim, policy or claimant" value={text} onChange={(e) => setDraft(e.target.value)} className={`${sel} w-72 pl-8`} />
+        </div>
         <select aria-label="Hospital" value={f.hospital} onChange={(e) => update({ hospital: e.target.value })} className={sel}>
           <option value="">All hospitals</option>
           {ov.data?.by_hospital.map((h) => <option key={h.hospital_id} value={h.hospital_id}>{h.hospital_id} · {h.hospital_name}</option>)}
@@ -149,12 +154,12 @@ function Filters({ f, update, onClear }: { f: ClaimFilters; update: (p: Partial<
           <option value="">All procedures</option>
           {ov.data?.by_procedure.map((p) => <option key={p.procedure_code} value={p.procedure_code}>{p.procedure_desc}</option>)}
         </select>
-        <label className="text-sm text-slate-600">From <input type="date" value={f.from} onChange={(e) => update({ from: e.target.value })} className={sel} /></label>
-        <label className="text-sm text-slate-600">To <input type="date" value={f.to} onChange={(e) => update({ to: e.target.value })} className={sel} /></label>
-        <label className="flex items-center gap-1 text-sm"><input type="checkbox" checked={f.alert} onChange={(e) => update({ alert: e.target.checked })} /> Has alert</label>
-        {n > 0 && <button onClick={onClear} className="ml-auto text-sm text-sky-700 hover:underline">Clear {n} filter{n > 1 ? 's' : ''}</button>}
+        <label className="flex items-center gap-1.5 text-sm text-slate-600">From <input type="date" value={f.from} onChange={(e) => update({ from: e.target.value })} className={sel} /></label>
+        <label className="flex items-center gap-1.5 text-sm text-slate-600">To <input type="date" value={f.to} onChange={(e) => update({ to: e.target.value })} className={sel} /></label>
+        <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-slate-700 hover:bg-slate-50"><input type="checkbox" className="h-4 w-4 rounded accent-brand-600" checked={f.alert} onChange={(e) => update({ alert: e.target.checked })} /> Has alert</label>
+        {n > 0 && <button onClick={onClear} className="btn btn-ghost btn-sm animate-fade-in ml-auto text-blue-700">Clear {n} filter{n > 1 ? 's' : ''}</button>}
       </div>
-      <div className="flex flex-wrap gap-x-6 gap-y-1">
+      <div className="flex flex-wrap gap-x-8 gap-y-2 border-t border-slate-100 pt-3">
         <Chips label="Risk" options={BANDS} value={f.risk} onToggle={(v) => toggle('risk', v)} />
         <Chips label="Status" options={STATUSES} value={f.status} onToggle={(v) => toggle('status', v)} />
         <Chips label="Line" options={LOBS} value={f.lob} onToggle={(v) => toggle('lob', v)} />
@@ -165,11 +170,11 @@ function Filters({ f, update, onClear }: { f: ClaimFilters; update: (p: Partial<
 
 function Chips({ label, options, value, onToggle }: { label: string; options: string[]; value: string[]; onToggle: (v: string) => void }) {
   return (
-    <div className="flex items-center gap-1" role="group" aria-label={label}>
-      <span className="mr-1 text-xs uppercase text-slate-500">{label}</span>
+    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={label}>
+      <span className="eyebrow mr-1">{label}</span>
       {options.map((o) => (
         <button key={o} aria-pressed={value.includes(o)} onClick={() => onToggle(o)}
-          className={`rounded-full border px-2.5 py-0.5 text-xs ${value.includes(o) ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'}`}>
+          className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition-all duration-150 active:scale-95 ${value.includes(o) ? 'border-blue-300 bg-blue-50 text-blue-700 shadow-xs' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900'}`}>
           {o}
         </button>
       ))}

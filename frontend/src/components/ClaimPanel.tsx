@@ -7,7 +7,7 @@ import type { ClaimDetail, ClaimEvent, ClaimSummary, DocsResponse, ClaimDocument
 import AgentPanel from './AgentPanel'
 import { RuleFactors, ShapBars, Timeline } from './Explain'
 import { useToast } from './toastContext'
-import { ErrorBox, KV, RiskBadge, Spinner } from './ui'
+import { Badge, ErrorBox, KV, RiskBadge, Spinner } from './ui'
 
 const BAND_TEXT: Record<string, string> = {
   High: 'High risk: a person needs to review this claim.',
@@ -25,8 +25,8 @@ const CHECK_LABEL: Record<string, { text: string; cls: string }> = {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="space-y-2 border-t border-slate-200 pt-3">
-      <h3 className="text-sm font-semibold text-slate-700">{title}</h3>
+    <section className="space-y-2.5 border-t border-slate-100 pt-4">
+      <h3 className="eyebrow">{title}</h3>
       {children}
     </section>
   )
@@ -64,14 +64,14 @@ function PanelDocs({ claimId, isUpload }: { claimId: string; isUpload: boolean }
   const d = docs.data
   return (
     <div className="space-y-2 text-sm">
-      {d.notice && <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-amber-900">⚠ {d.notice}</p>}
+      {d.notice && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-amber-900">⚠ {d.notice}</p>}
       {!d.documents.length && <p className="text-slate-500">No documents were uploaded for this claim.</p>}
       <ul className="space-y-1.5">
         {d.documents.map((x: ClaimDocument) => {
           const st = x.check_status ? CHECK_LABEL[x.check_status] : null
           const bad = x.fields.filter((f) => f.status === 'mismatch')
           return (
-            <li key={x.document_id} className="rounded border border-slate-200 p-2">
+            <li key={x.document_id} className="rounded-lg border border-slate-200 p-2.5 transition-colors hover:border-slate-300">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span><strong>{x.doc_type}</strong> <span className="text-xs text-slate-500">{x.file_name}</span></span>
                 {st && <span className={`text-xs ${st.cls}`}>{st.text}</span>}
@@ -87,12 +87,12 @@ function PanelDocs({ claimId, isUpload }: { claimId: string; isUpload: boolean }
       </ul>
       {d.mismatches.length > 0 && <p className="text-xs text-red-800">{d.mismatches.length} mismatch(es) in total.</p>}
       {isUpload && (
-        <div className="flex flex-wrap items-center gap-2 rounded border border-dashed border-slate-300 p-2">
-          <input ref={input} type="file" multiple accept=".pdf,.png,.jpg,.jpeg" aria-label="Choose documents to add" className="max-w-full text-xs" />
-          <select aria-label="Document type" value={type} onChange={(e) => setType(e.target.value)} className="rounded border border-slate-300 bg-white px-1 py-1 text-xs">
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50/60 p-2.5">
+          <input ref={input} type="file" multiple accept=".pdf,.png,.jpg,.jpeg" aria-label="Choose documents to add" className="max-w-full text-xs file:mr-2 file:rounded-md file:border-0 file:bg-white file:px-2 file:py-1 file:text-xs file:font-medium file:text-slate-700 file:shadow-xs file:ring-1 file:ring-slate-200" />
+          <select aria-label="Document type" value={type} onChange={(e) => setType(e.target.value)} className="field px-1.5 py-1 text-xs">
             {['Itemized bill', 'Discharge summary', 'Diagnostic report', 'Other'].map((t) => <option key={t}>{t}</option>)}
           </select>
-          <button onClick={add} disabled={busy} className="rounded bg-slate-900 px-2 py-1 text-xs font-medium text-white disabled:opacity-50">{busy ? 'Adding…' : 'Add documents'}</button>
+          <button onClick={add} disabled={busy} className="btn btn-primary btn-sm">{busy ? 'Adding…' : 'Add documents'}</button>
         </div>
       )}
     </div>
@@ -138,23 +138,24 @@ export default function ClaimPanel({ claimId, onClose }: { claimId: string; onCl
       tabIndex={-1}
       role="dialog"
       aria-label={`Claim ${claimId}`}
-      className={`fixed right-0 top-0 z-30 flex h-full w-full max-w-xl flex-col border-l border-slate-300 bg-white shadow-2xl outline-none transition-transform duration-200 ease-out motion-reduce:transition-none ${entered ? 'translate-x-0' : 'translate-x-full'}`}
+      className={`fixed top-0 right-0 z-30 flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-panel outline-none transition-transform duration-300 ease-[var(--ease-out-expo)] motion-reduce:transition-none ${entered ? 'translate-x-0' : 'translate-x-full'}`}
     >
-      <header className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
-        <div className="min-w-0 space-y-1">
-          <h2 className="truncate text-base font-semibold">{claimId}</h2>
-          <div className="flex flex-wrap items-center gap-2">
+      <header className="flex items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/60 px-5 py-4">
+        <div className="min-w-0 space-y-1.5">
+          <div className="eyebrow">Claim</div>
+          <h2 className="truncate text-lg font-semibold tracking-tight text-slate-900">{claimId}</h2>
+          <div className="flex flex-wrap items-center gap-1.5">
             {scores ? <RiskBadge band={scores.risk_band} /> : !d.isPending && <span className="text-sm text-slate-500">Not scored</span>}
-            {d.data?.is_upload && <span className="rounded bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">Uploaded</span>}
-            {d.data?.is_live_arrival && <span className="rounded bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800">Live arrival</span>}
-            {lim?.limited_data && <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">⚠ Limited data</span>}
+            {d.data?.is_upload && <Badge tone="blue">Uploaded</Badge>}
+            {d.data?.is_live_arrival && <Badge tone="blue">Live arrival</Badge>}
+            {lim?.limited_data && <Badge tone="amber">⚠ Limited data</Badge>}
           </div>
-          <Link to={`/claims/${id}`} className="text-sm text-sky-700 hover:underline">Open the full claim page →</Link>
+          <Link to={`/claims/${id}`} className="link inline-block text-sm">Open the full claim page →</Link>
         </div>
-        <button onClick={onClose} aria-label="Close panel" className="rounded border border-slate-300 px-2 py-1 text-sm hover:bg-slate-100">✕ <span className="text-xs text-slate-500">Esc</span></button>
+        <button onClick={onClose} aria-label="Close panel" className="btn btn-secondary btn-sm gap-1.5">✕ <kbd className="rounded border border-slate-200 bg-slate-50 px-1 text-[10px] text-slate-500">Esc</kbd></button>
       </header>
 
-      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3">
+      <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
         {d.isPending && <Spinner text="Loading claim…" rows={6} />}
         {d.isError && (
           (d.error as ApiError).status === 404
@@ -162,17 +163,17 @@ export default function ClaimPanel({ claimId, onClose }: { claimId: string; onCl
             : <ErrorBox error={d.error} retry={() => d.refetch()} />
         )}
         {d.data && claim && (
-          <>
-            {scores?.risk_band && <p className="text-sm font-medium" data-testid="band-text">{BAND_TEXT[scores.risk_band]}</p>}
+          <div className="stagger space-y-4">
+            {scores?.risk_band && <p className="text-sm font-medium text-slate-800" data-testid="band-text">{BAND_TEXT[scores.risk_band]}</p>}
 
             {lim?.limited_data && (
-              <div role="note" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              <div role="note" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
                 <p className="font-medium">⚠ Limited data: some inputs were not available, so documented defaults were used.</p>
                 <ul className="ml-4 mt-1 list-disc text-xs">{lim.limited_reasons.map((r) => <li key={r}>{r}</li>)}</ul>
               </div>
             )}
 
-            <section aria-label="Summary" className="space-y-2 rounded border border-slate-200 bg-slate-50 p-3 text-sm">
+            <section aria-label="Summary" className="space-y-3 rounded-xl border border-blue-100 bg-gradient-to-b from-blue-50/70 to-white p-4 text-sm shadow-xs">
               {sum.isPending && <Spinner rows={3} text="Writing the summary…" />}
               {sum.isError && <ErrorBox error={sum.error} retry={() => sum.refetch()} />}
               {sum.data && (
@@ -180,19 +181,19 @@ export default function ClaimPanel({ claimId, onClose }: { claimId: string; onCl
                   <p className="font-medium">{sum.data.headline}</p>
                   {d.data.why_low?.length ? (
                     <div>
-                      <h3 className="text-xs font-semibold uppercase text-slate-500">Why it is Low</h3>
+                      <h3 className="eyebrow mb-1">Why it is Low</h3>
                       <ul className="ml-4 list-disc">{d.data.why_low.map((t) => <li key={t}>{t}</li>)}</ul>
                     </div>
                   ) : (
                     <div>
-                      <h3 className="text-xs font-semibold uppercase text-slate-500">Why flagged</h3>
+                      <h3 className="eyebrow mb-1">Why flagged</h3>
                       {sum.data.why_flagged.length
                         ? <ul className="ml-4 list-disc">{sum.data.why_flagged.map((t) => <li key={t}>{t}</li>)}</ul>
                         : <p className="text-slate-600">No rule factor or model driver stands out.</p>}
                     </div>
                   )}
                   <div>
-                    <h3 className="text-xs font-semibold uppercase text-slate-500">What to check next</h3>
+                    <h3 className="eyebrow mb-1">What to check next</h3>
                     <ul className="ml-4 list-disc">{sum.data.check_next.map((t) => <li key={t}>{t}</li>)}</ul>
                   </div>
                   <p className="text-xs text-slate-600">Documents: {sum.data.documents}</p>
@@ -238,7 +239,7 @@ export default function ClaimPanel({ claimId, onClose }: { claimId: string; onCl
             <Section title="Status and timeline">
               {ev.isPending ? <Spinner rows={2} text="Loading timeline…" /> : ev.isError ? <ErrorBox error={ev.error} retry={() => ev.refetch()} /> : <Timeline events={ev.data} />}
             </Section>
-          </>
+          </div>
         )}
       </div>
     </aside>

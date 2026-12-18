@@ -37,7 +37,17 @@ const STATE_TEXT: Record<NodeState, string> = {
   pending: 'Pending', running: 'Running…', ok: 'Done', failed: 'Failed', fallback: 'Fallback (model wording rejected)', skipped: 'Skipped', waiting: 'Waiting for your decision',
 }
 const STATE_STYLE: Record<NodeState, string> = {
-  pending: 'text-slate-500', running: 'text-sky-700', ok: 'text-emerald-700', failed: 'text-red-700', fallback: 'text-amber-700', skipped: 'text-slate-500', waiting: 'text-amber-700',
+  pending: 'text-slate-500', running: 'text-blue-700', ok: 'text-emerald-700', failed: 'text-red-700', fallback: 'text-amber-700', skipped: 'text-slate-500', waiting: 'text-amber-700',
+}
+/** The round marker of each step; the shape inside says the state too (not colour alone). */
+const STATE_DOT: Record<NodeState, string> = {
+  pending: 'bg-white text-slate-400 ring-slate-200',
+  running: 'bg-blue-50 text-blue-600 ring-blue-300',
+  ok: 'bg-emerald-50 text-emerald-600 ring-emerald-200',
+  failed: 'bg-red-50 text-red-600 ring-red-200',
+  fallback: 'bg-amber-50 text-amber-600 ring-amber-200',
+  skipped: 'bg-slate-50 text-slate-400 ring-slate-200',
+  waiting: 'bg-amber-50 text-amber-600 ring-amber-300 animate-attention',
 }
 const STATE_ICON: Record<NodeState, string> = { pending: '○', running: '◔', ok: '✓', failed: '✕', fallback: '↺', skipped: '–', waiting: '⏸' }
 
@@ -65,23 +75,28 @@ export default function RunView({ runId, onChange, reportOpen = false }: { runId
   const waiting = d?.status === 'waiting_for_approval' && phase !== 'streaming'
 
   return (
-    <div className="space-y-4" aria-live="polite">
+    <div className="space-y-5" aria-live="polite">
       <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="font-medium">{runId}</span>
+        <span className="font-mono text-xs font-medium text-slate-600">{runId}</span>
         {d && <StatusBadge status={d.status} />}
-        {phase === 'streaming' && <span className="text-sky-700">live</span>}
+        {phase === 'streaming' && <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700"><span aria-hidden="true" className="live-dot" />live</span>}
       </div>
       {error && <ErrorBox error={new Error(error)} />}
-      <ol className="space-y-1.5" aria-label="Agent steps">
-        {rows.map(({ node, state, step }) => (
-          <li key={node} className="grid grid-cols-[1.5rem_9rem_1fr_3rem] items-baseline gap-2 text-sm" data-state={state}>
-            <span className={STATE_STYLE[state]} aria-hidden>{STATE_ICON[state]}</span>
-            <span className="font-medium">{NODE_LABEL[node]}</span>
-            <span className="text-slate-600">
-              <span className={`mr-2 text-xs font-medium ${STATE_STYLE[state]}`}>{STATE_TEXT[state]}</span>
+      <ol className="relative" aria-label="Agent steps">
+        {rows.map(({ node, state, step }, i) => (
+          <li key={node} className="relative grid grid-cols-[2rem_8.5rem_1fr_3rem] items-start gap-x-3 pb-4 text-sm last:pb-0" data-state={state}>
+            {i < rows.length - 1 && <span aria-hidden="true" className={`absolute top-8 bottom-0 left-[15px] w-px transition-colors duration-500 ${state === 'ok' ? 'bg-emerald-200' : 'bg-slate-200'}`} />}
+            <span aria-hidden className={`relative z-10 grid h-8 w-8 place-items-center rounded-full text-[13px] font-semibold ring-1 transition-colors duration-300 ${STATE_DOT[state]}`}>
+              {state === 'running'
+                ? <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                : <span key={state} className={state === 'ok' || state === 'failed' ? 'animate-pop' : ''}>{STATE_ICON[state]}</span>}
+            </span>
+            <span className={`pt-1.5 font-medium ${state === 'pending' || state === 'skipped' ? 'text-slate-500' : 'text-slate-800'}`}>{NODE_LABEL[node]}</span>
+            <span className="min-w-0 pt-1.5 text-slate-600">
+              <span className={`mr-2 text-xs font-semibold ${STATE_STYLE[state]}`}>{STATE_TEXT[state]}</span>
               <StepText text={step?.summary} />
             </span>
-            <span className="text-right text-xs tabular-nums text-slate-500">{seconds(step)}</span>
+            <span className="pt-2 text-right text-xs text-slate-500 tabular-nums">{seconds(step)}</span>
           </li>
         ))}
       </ol>
@@ -89,11 +104,13 @@ export default function RunView({ runId, onChange, reportOpen = false }: { runId
       {d?.verdict && <VerdictCard d={d} />}
       {waiting && d && <DecisionForm d={d} onDecided={() => { resume(); void qc.invalidateQueries({ queryKey: ['run', runId] }); onChange?.() }} />}
       {d && d.decisions.length > 0 && (
-        <Card title="Human decision">
-          {d.decisions.map((x, i) => (
-            <p key={i} className="text-sm"><strong>{cap(x.decision)}</strong> by {x.decided_by} ({dateTime(x.decided_at)}): {x.comment}</p>
-          ))}
-          {d.state.final_action && <p className="mt-1 text-sm">Final action: <strong>{ACTION_LABEL[d.state.final_action] ?? d.state.final_action}</strong></p>}
+        <Card title="Human decision" className="animate-fade-up">
+          <div className="space-y-2">
+            {d.decisions.map((x, i) => (
+              <p key={i} className="text-sm text-slate-700"><strong className="text-slate-900">{cap(x.decision)}</strong> by {x.decided_by} <span className="text-slate-500">({dateTime(x.decided_at)})</span>: {x.comment}</p>
+            ))}
+            {d.state.final_action && <p className="text-sm">Final action: <span className="ml-1 rounded-md bg-slate-900 px-2 py-0.5 text-xs font-semibold text-white">{ACTION_LABEL[d.state.final_action] ?? d.state.final_action}</span></p>}
+          </div>
         </Card>
       )}
       {d?.report && <ReportCard runId={runId} claimId={d.claim_id} report={d.report} defaultOpen={reportOpen} />}
@@ -103,33 +120,44 @@ export default function RunView({ runId, onChange, reportOpen = false }: { runId
 }
 
 export function StatusBadge({ status }: { status: string }) {
-  const map: Record<string, string> = {
-    running: 'bg-sky-100 text-sky-800', waiting_for_approval: 'bg-amber-100 text-amber-800', completed: 'bg-emerald-100 text-emerald-800',
-    failed: 'bg-red-100 text-red-800', cleared: 'bg-slate-100 text-slate-700',
+  const map: Record<string, { cls: string; dot: string }> = {
+    running: { cls: 'bg-blue-50 text-blue-700 ring-blue-200', dot: 'bg-blue-500 animate-pulse' },
+    waiting_for_approval: { cls: 'bg-amber-50 text-amber-800 ring-amber-200', dot: 'bg-amber-500 animate-pulse' },
+    completed: { cls: 'bg-emerald-50 text-emerald-700 ring-emerald-200', dot: 'bg-emerald-500' },
+    failed: { cls: 'bg-red-50 text-red-700 ring-red-200', dot: 'bg-red-500' },
+    cleared: { cls: 'bg-slate-100 text-slate-700 ring-slate-200', dot: 'bg-slate-400' },
   }
   const text: Record<string, string> = { waiting_for_approval: 'Waiting for approval' }
-  return <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${map[status] ?? 'bg-slate-100'}`}>{text[status] ?? cap(status)}</span>
+  const m = map[status] ?? { cls: 'bg-slate-100 text-slate-700 ring-slate-200', dot: 'bg-slate-400' }
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${m.cls}`}>
+      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${m.dot}`} />{text[status] ?? cap(status)}
+    </span>
+  )
 }
 
 function VerdictCard({ d }: { d: RunDetail }) {
   const v = d.verdict!
   return (
-    <Card title="Verdict" right={<RiskBadge band={cap(v.risk)} />}>
-      <div className="space-y-2 text-sm">
-        <p>
-          Recommended action: <strong>{ACTION_LABEL[v.recommended_action]}</strong>
-          <span className="ml-2 text-slate-500">confidence {(v.confidence * 100).toFixed(0)}%</span>
-        </p>
-        <p>{v.summary}</p>
+    <Card title="Verdict" right={<RiskBadge band={cap(v.risk)} />} className="animate-fade-up">
+      <div className="space-y-4 text-sm">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg bg-slate-50 px-4 py-3">
+          <p className="text-slate-600">Recommended action: <strong className="text-slate-900">{ACTION_LABEL[v.recommended_action]}</strong></p>
+          <div className="flex items-center gap-2 text-slate-500">
+            <span>confidence {(v.confidence * 100).toFixed(0)}%</span>
+            <span aria-hidden="true" className="h-1.5 w-20 rounded-full bg-slate-200"><span className="animate-grow-x block h-1.5 origin-left rounded-full bg-slate-500" style={{ width: `${v.confidence * 100}%` }} /></span>
+          </div>
+        </div>
+        <p className="leading-relaxed text-slate-700">{v.summary}</p>
         <div>
-          <div className="text-xs font-semibold uppercase text-slate-500">Reasons</div>
-          <ul className="ml-5 list-disc">{v.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
+          <div className="eyebrow mb-1.5">Reasons</div>
+          <ul className="ml-5 list-disc space-y-1 text-slate-700 marker:text-slate-400">{v.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
         </div>
         <div>
-          <div className="text-xs font-semibold uppercase text-slate-500">Evidence cited (only items from the claim's own data)</div>
-          <ul className="space-y-0.5">
+          <div className="eyebrow mb-1.5">Evidence cited (only items from the claim's own data)</div>
+          <ul className="space-y-1.5">
             {v.evidence.map((e) => (
-              <li key={e} className="flex gap-2"><code className="shrink-0 rounded bg-slate-100 px-1 text-xs">{e}</code><span>{d.evidence[e] ?? ''}</span></li>
+              <li key={e} className="flex gap-2"><code className="h-fit shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700 ring-1 ring-slate-200 ring-inset">{e}</code><span className="text-slate-700">{d.evidence[e] ?? ''}</span></li>
             ))}
           </ul>
         </div>
@@ -168,33 +196,36 @@ function DecisionForm({ d, onDecided }: { d: RunDetail; onDecided: () => void })
   }
 
   return (
-    <form onSubmit={submit} className="space-y-3 rounded-lg border-2 border-amber-300 bg-amber-50 p-4" aria-label="Your decision">
-      <div>
-        <h3 className="text-sm font-semibold">Your decision is needed</h3>
-        <p className="text-sm text-slate-700">{waitingStep?.summary}</p>
+    <form onSubmit={submit} className="animate-fade-up space-y-4 rounded-xl border border-amber-300 bg-amber-50 p-5 shadow-card" aria-label="Your decision">
+      <div className="flex gap-3">
+        <span aria-hidden="true" className="animate-attention grid h-9 w-9 shrink-0 place-items-center rounded-full bg-amber-100 text-amber-700 ring-1 ring-amber-300">⏸</span>
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900">Your decision is needed</h3>
+          <p className="text-sm text-slate-700">{waitingStep?.summary}</p>
+        </div>
       </div>
-      <fieldset className="flex flex-wrap gap-4 text-sm">
+      <fieldset className="flex flex-wrap gap-2 text-sm">
         <legend className="sr-only">Decision</legend>
         {(['approve', 'reject', 'override'] as const).map((x) => (
-          <label key={x} className="flex items-center gap-1.5">
+          <label key={x} className="flex cursor-pointer items-center gap-2 rounded-lg border border-amber-200 bg-white/70 px-3 py-2 text-slate-700 transition-colors hover:border-amber-300 has-checked:border-amber-400 has-checked:bg-white has-checked:font-medium has-checked:text-slate-900 has-checked:shadow-xs has-disabled:cursor-not-allowed has-disabled:opacity-50">
             <input type="radio" name="decision" value={x} checked={decision === x} disabled={x === 'approve' && !d.verdict}
-              onChange={() => setDecision(x)} />
+              onChange={() => setDecision(x)} className="accent-amber-600" />
             {x === 'approve' ? `Approve (${ACTION_LABEL[d.verdict?.recommended_action ?? ''] ?? 'no recommendation'})` : x === 'reject' ? 'Reject the recommendation' : 'Override with another action'}
           </label>
         ))}
       </fieldset>
       {decision === 'override' && (
-        <label className="block text-sm">Action
-          <select value={action} onChange={(e) => setAction(e.target.value as Action)} className="ml-2 rounded border border-slate-300 bg-white px-2 py-1">
+        <label className="animate-slide-down block text-sm font-medium text-slate-700">Action
+          <select value={action} onChange={(e) => setAction(e.target.value as Action)} className="field ml-2">
             {ACTIONS.map((a) => <option key={a} value={a}>{ACTION_LABEL[a]}</option>)}
           </select>
         </label>
       )}
-      <label className="block text-sm">Comment (required)
+      <label className="block text-sm font-medium text-slate-700">Comment (required)
         <textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={3} required minLength={3}
-          className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5" placeholder="Why are you deciding this way?" />
+          className="field mt-1.5 w-full font-normal" placeholder="Why are you deciding this way?" />
       </label>
-      <button disabled={!valid || busy} className="rounded bg-slate-900 px-4 py-1.5 text-sm font-medium text-white disabled:opacity-50">
+      <button disabled={!valid || busy} className="btn btn-primary px-4">
         {busy ? 'Saving…' : 'Submit decision'}
       </button>
     </form>
@@ -209,8 +240,8 @@ export function StepText({ text }: { text?: string | null }) {
   if (text.length <= SHORT) return <>{text}</>
   return (
     <details className="inline align-top">
-      <summary className="inline cursor-pointer">{text.slice(0, SHORT).trimEnd()}… <span className="text-xs text-sky-700 underline">show full text</span></summary>
-      <p className="mt-1 whitespace-pre-wrap break-words rounded bg-slate-50 p-2 text-xs text-slate-700" data-testid="step-full-text">{text}</p>
+      <summary className="inline cursor-pointer">{text.slice(0, SHORT).trimEnd()}… <span className="text-xs font-medium text-blue-700 underline underline-offset-2">show full text</span></summary>
+      <p className="animate-slide-down mt-1.5 rounded-lg bg-slate-50 p-2.5 text-xs break-words whitespace-pre-wrap text-slate-700 ring-1 ring-slate-200 ring-inset" data-testid="step-full-text">{text}</p>
     </details>
   )
 }

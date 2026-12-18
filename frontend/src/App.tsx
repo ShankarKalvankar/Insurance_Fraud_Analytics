@@ -44,7 +44,7 @@ export default function App() {
         <Route path="audit" element={<Audit />} />
         <Route path="upload" element={<Upload />} />
         <Route path="model" element={<ModelMonitor />} />
-        <Route path="*" element={<p className="p-8 text-slate-500">Page not found.</p>} />
+        <Route path="*" element={<div className="py-16 text-center"><p className="text-5xl font-semibold tracking-tight text-slate-300">404</p><p className="mt-2 text-slate-500">Page not found.</p></div>} />
       </Route>
     </Routes>
   )

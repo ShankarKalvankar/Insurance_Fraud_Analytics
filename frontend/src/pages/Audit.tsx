@@ -5,7 +5,7 @@ import { api, qs } from '../lib/api'
 import { dateTime } from '../lib/format'
 import type { AuditRow, Paged } from '../lib/types'
 import Pager from '../components/Pager'
-import { Empty, ErrorBox, Spinner } from '../components/ui'
+import { Empty, ErrorBox, PageHeader, Spinner } from '../components/ui'
 
 const PAGE = 50
 const TYPES = [['', 'All events'], ['agent', 'Agent runs'], ['decision', 'Decisions'], ['alert', 'Alert acknowledgements'], ['setting', 'Settings'], ['live', 'Live replays'], ['auth', 'Sign-ins']]
@@ -36,11 +36,11 @@ export default function Audit() {
     queryKey: ['audit', claim, user, type, page],
     queryFn: () => api<Paged<AuditRow>>(`/audit${qs({ claim_id: claim, user, type, page, page_size: PAGE })}`),
   })
-  const sel = 'rounded border border-slate-300 bg-white px-2 py-1 text-sm'
+  const sel = 'field'
   return (
-    <div className="space-y-3">
-      <h1 className="text-xl font-semibold">Audit log</h1>
-      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white p-3 text-sm shadow-sm">
+    <div className="space-y-6">
+      <PageHeader title="Audit log" description="Who did what and when: sign-ins, investigations, decisions, alert acknowledgements, setting changes, uploads and reports." />
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/80 bg-white p-4 text-sm shadow-card">
         <input aria-label="Claim id" placeholder="Claim id" value={claimText} onChange={(e) => setClaimText(e.target.value)} className={sel} />
         <input aria-label="User" placeholder="User" value={user} onChange={(e) => set('user', e.target.value)} className={sel} />
         <select aria-label="Event type" value={type} onChange={(e) => set('type', e.target.value)} className={sel}>
@@ -52,19 +52,19 @@ export default function Audit() {
       {q.data && q.data.items.length === 0 && <Empty title="No audit entries match.">Clear a filter to see more.</Empty>}
       {q.data && q.data.items.length > 0 && (
         <>
-          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
-            <table className="w-full text-sm">
-              <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-                <tr><th className="px-3 py-2">When</th><th>User</th><th>Action</th><th>Claim</th><th>Before → after</th><th>Detail</th></tr>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr><th>When</th><th>User</th><th>Action</th><th>Claim</th><th>Before → after</th><th>Detail</th></tr>
               </thead>
               <tbody>
                 {q.data.items.map((r) => (
-                  <tr key={r.id} className="border-t border-slate-100 align-top">
-                    <td className="whitespace-nowrap px-3 py-1.5 tabular-nums">{dateTime(r.ts)}</td>
-                    <td>{r.user}</td>
-                    <td className="font-medium">{r.action}</td>
-                    <td>{r.claim_id ? <Link className="text-sky-800 hover:underline" to={`/claims/${r.claim_id}`}>{r.claim_id}</Link> : '—'}</td>
-                    <td className="max-w-xs break-words font-mono text-xs text-slate-600">{compact(r.before)}{r.before || r.after ? ' → ' : ''}{compact(r.after)}</td>
+                  <tr key={r.id} className="align-top">
+                    <td className="whitespace-nowrap text-slate-600 tabular-nums">{dateTime(r.ts)}</td>
+                    <td className="text-slate-700">{r.user}</td>
+                    <td><span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-medium text-slate-800 ring-1 ring-slate-200 ring-inset">{r.action}</span></td>
+                    <td>{r.claim_id ? <Link className="link" to={`/claims/${r.claim_id}`}>{r.claim_id}</Link> : '—'}</td>
+                    <td className="max-w-xs font-mono text-xs break-words text-slate-600">{compact(r.before)}{r.before || r.after ? ' → ' : ''}{compact(r.after)}</td>
                     <td className="max-w-xs break-words text-slate-700">{r.detail}</td>
                   </tr>
                 ))}
