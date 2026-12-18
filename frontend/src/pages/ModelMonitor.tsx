@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState, type ReactNode } from 'react'
 import { CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { Card, Empty, ErrorBox, PageHeader, Segmented, Spinner, Stat, TableView } from '../components/ui'
+import { Card, Empty, ErrorBox, GlassStatSkeletons, GlassTiles, PageHeader, Segmented, Spinner, Stat, TableView } from '../components/ui'
 import { api } from '../lib/api'
 import { dateTime, num, pct, rupeesShort } from '../lib/format'
 import { chartColors, tipStyle, useTheme } from '../lib/themeContext'
@@ -33,11 +33,14 @@ const CURVES = [
 export default function ModelMonitor() {
   const m = useQuery({ queryKey: ['model-metrics-curves'], queryFn: () => api<ModelMetricsFull>('/model/metrics?curves=true') })
   const [dataset, setDataset] = useState<Dataset>('holdout_live_health')
-  const header = (actions?: ReactNode) => (
+  // the four headline numbers sit on the dark band as glass tiles, under the title
+  const header = (actions?: ReactNode, tiles?: ReactNode) => (
     <PageHeader title="Model monitor" description="How well the risk score ranks frauds, which signals it relies on, and what a different cut-off would do."
-      actions={actions} />
+      actions={actions} overlap={false}>
+      {tiles}
+    </PageHeader>
   )
-  if (m.isPending) return <div className="space-y-6">{header()}<Spinner text="Loading model metrics…" /></div>
+  if (m.isPending) return <div className="space-y-6">{header(undefined, <GlassStatSkeletons />)}<Spinner tiles={false} text="Loading model metrics…" /></div>
   if (m.isError) {
     const none = (m.error as { status?: number }).status === 404
     return (
@@ -53,15 +56,16 @@ export default function ModelMonitor() {
   const ev = d[dataset]
   return (
     <div className="space-y-6">
-      {header(<Segmented label="Dataset" value={dataset} onChange={setDataset}
-        options={[['holdout_live_health', 'Holdout (9,347 claims, answer key)'], ['validation_time_split', 'Validation (time split)']] as const} />)}
-
-      <div className="stagger grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Main model" value={<span className="text-base">{d.model_version}</span>} hint={`trained ${dateTime(d.trained_at)} · seed ${d.seed}`} />
-        <Stat label="ML share of the risk score" value={`${Math.round(d.extended_model.hybrid_ml_weight * 100)}%`} hint="chosen on validation data" />
-        <Stat label="High cut-off" value={d.thresholds.hybrid.toFixed(1)} hint="cost-optimal on validation" />
-        <Stat label="Medium cut-off" value={d.thresholds.medium_hybrid.toFixed(1)} hint={`High + Medium catch ${pct(d.settings.medium_target_recall, 0)} of validation frauds`} />
-      </div>
+      {header(
+        <Segmented label="Dataset" value={dataset} onChange={setDataset}
+          options={[['holdout_live_health', 'Holdout (9,347 claims, answer key)'], ['validation_time_split', 'Validation (time split)']] as const} />,
+        <GlassTiles>
+          <Stat glass label="Main model" value={<span className="text-base">{d.model_version}</span>} hint={`trained ${dateTime(d.trained_at)} · seed ${d.seed}`} />
+          <Stat glass label="ML share of the risk score" value={`${Math.round(d.extended_model.hybrid_ml_weight * 100)}%`} hint="chosen on validation data" />
+          <Stat glass label="High cut-off" value={d.thresholds.hybrid.toFixed(1)} hint="cost-optimal on validation" />
+          <Stat glass label="Medium cut-off" value={d.thresholds.medium_hybrid.toFixed(1)} hint={`High + Medium catch ${pct(d.settings.medium_target_recall, 0)} of validation frauds`} />
+        </GlassTiles>,
+      )}
 
       <Comparison ev={ev} d={d} dataset={dataset} />
       <Curves ev={ev} dataset={dataset} />

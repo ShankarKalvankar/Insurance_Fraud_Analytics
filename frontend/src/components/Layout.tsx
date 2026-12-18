@@ -59,7 +59,7 @@ export default function Layout() {
   const { pathname } = useLocation()
   const [open, setOpen] = useState(false) // the sidebar as a drawer on small screens
   const [hero, setHero] = useState<HTMLDivElement | null>(null) // where each page's PageHeader renders
-  const [scrolled, setScrolled] = useState(() => window.scrollY > 4) // the top bar turns solid once the photo scrolls away
+  const [scrolled, setScrolled] = useState(() => window.scrollY > 4) // the top bar turns solid once the band scrolls away
   const me = useQuery({ queryKey: ['me'], queryFn: () => api<{ username: string }>('/me'), staleTime: Infinity, retry: false })
   const user = me.data?.username
   const here = where(pathname)
@@ -117,7 +117,7 @@ export default function Layout() {
       </aside>
 
       <div className="lg:pl-64">
-        {/* see-through over the photo band; solid dark once the page scrolls under it */}
+        {/* see-through over the dark band; solid dark once the page scrolls under it */}
         <header data-scrolled={scrolled || undefined}
           className={`sticky top-0 z-20 border-b transition-[background-color,border-color,box-shadow] duration-300 ${scrolled ? 'border-[rgb(255_255_255/0.08)] bg-[rgb(7_12_24/0.86)] shadow-[0_10px_30px_-12px_rgb(0_0_0/0.45)] backdrop-blur-md' : 'border-transparent bg-transparent'}`}>
           <div className="flex h-16 items-center gap-3 px-4 sm:px-6">
@@ -148,10 +148,10 @@ export default function Layout() {
         </header>
 
         <HeroSlotContext.Provider value={hero}>
-          {/* The photo band: starts under the top bar and holds the page's title (PageHeader renders into it). It stays
+          {/* The dark band: starts under the top bar and holds the page's title (PageHeader renders into it). It stays
               put between pages, so only the title changes. With no PageHeader it is just the strip behind the top bar. */}
           <section data-testid="page-hero" className="page-hero relative -mt-16 overflow-hidden pt-16">
-            <div aria-hidden="true" className="hero-photo absolute inset-0" />
+            <div aria-hidden="true" className="hero-bg absolute inset-0" />
             <div aria-hidden="true" className="animate-drift-slow pointer-events-none absolute -top-32 right-[6%] h-80 w-80 rounded-full bg-[rgb(59_130_246/0.16)] blur-3xl" />
             <div ref={setHero} className="relative mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8" />
           </section>

@@ -36,7 +36,7 @@ export default function ClaimDetail() {
 
   return (
     <div className="space-y-6">
-      {/* the badges sit on the dark photo band, so each is a solid chip (no bare coloured text) */}
+      {/* the badges sit on the dark band, so each is a solid chip (no bare coloured text) */}
       {header(
         <>
           {scores?.risk_band ? <RiskBadge band={scores.risk_band} /> : <Badge>Not scored</Badge>}

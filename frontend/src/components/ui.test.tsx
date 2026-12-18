@@ -7,7 +7,7 @@ import { setToken } from '../lib/api'
 import { ThemeProvider } from '../lib/theme'
 import { mockFetch, renderApp } from '../test-utils'
 import Layout from './Layout'
-import { CountUp, PageHeader, Sparkline, Stat, TableView } from './ui'
+import { CountUp, GlassStatSkeletons, GlassTiles, PageHeader, Sparkline, Stat, TableView } from './ui'
 
 /** The test setup reports "reduce motion"; these tests switch motion back on to check the count-up itself. */
 function allowMotion() {
@@ -123,7 +123,7 @@ describe('app shell', () => {
     expect(aside.className).toContain('-translate-x-full')
   })
 
-  it('puts the page title on the photo band and keeps the page itself in main', () => {
+  it('puts the page title on the dark band and keeps the page itself in main', () => {
     mockFetch([['GET', /\/api\/health/, () => ({ llm_provider: 'mock' })], ['GET', /\/api\/me$/, () => ({ username: 'analyst' })]])
     const page = (
       <div className="space-y-6">
@@ -141,7 +141,35 @@ describe('app shell', () => {
     expect(within(main).queryByRole('heading', { name: 'Overview' })).toBeNull()
   })
 
-  it('the top bar is see-through over the photo and turns solid once the page scrolls', () => {
+  it('puts glass stat tiles on the band under the title, and a tile with a link stays one link', () => {
+    mockFetch([['GET', /\/api\/health/, () => ({ llm_provider: 'mock' })], ['GET', /\/api\/me$/, () => ({ username: 'analyst' })]])
+    const page = (
+      <div className="space-y-6">
+        <PageHeader title="Overview" overlap={false}>
+          <GlassTiles>
+            <Stat glass label="Claims" value="11,547" trend={[3, 5, 4, 8]} />
+            <Stat glass label="High risk" value="580" hint="6.2% of scored claims" to="/claims?risk=High" />
+          </GlassTiles>
+        </PageHeader>
+        <p>Charts</p>
+      </div>
+    )
+    renderApp(<ThemeProvider><AuthProvider><Routes><Route element={<Layout />}><Route path="/" element={page} /></Route></Routes></AuthProvider></ThemeProvider>, '/')
+    const band = screen.getByTestId('page-hero')
+    expect(within(band).getByText('11,547')).toBeInTheDocument()
+    expect(within(band).getByRole('link', { name: /High risk/ })).toHaveAttribute('href', '/claims?risk=High')
+    expect(within(screen.getByRole('main')).queryByText('11,547')).toBeNull()
+    expect(within(screen.getByRole('main')).getByText('Charts')).toBeInTheDocument()
+  })
+
+  it('shows glass placeholders on the band while the numbers load', () => {
+    const { container } = render(<GlassStatSkeletons count={3} />)
+    const grid = container.firstElementChild!
+    expect(grid).toHaveAttribute('aria-hidden', 'true') // the page's Spinner says "Loading…" for screen readers
+    expect(grid.children).toHaveLength(3)
+  })
+
+  it('the top bar is see-through over the band and turns solid once the page scrolls', () => {
     mockFetch([['GET', /\/api\/health/, () => ({ llm_provider: 'mock' })], ['GET', /\/api\/me$/, () => ({ username: 'analyst' })]])
     shell('/')
     const bar = screen.getByRole('banner')

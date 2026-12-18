@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '../lib/api'
@@ -6,7 +7,7 @@ import { chartColors, tipStyle, useTheme } from '../lib/themeContext'
 import { num, pct, rupeesShort } from '../lib/format'
 import type { ModelMetrics, Overview as OverviewData } from '../lib/types'
 import { IconBell, IconClaims, IconCoins, IconWarning } from '../components/icons'
-import { Card, ErrorBox, PageHeader, Spinner, Stat, TableView } from '../components/ui'
+import { Card, ErrorBox, GlassStatSkeletons, GlassTiles, PageHeader, Spinner, Stat, TableView } from '../components/ui'
 
 const compact = (v: number) => (v >= 10_000 ? `${Math.round(v / 1000)}K` : v.toLocaleString('en-IN'))
 
@@ -15,9 +16,14 @@ export default function Overview() {
   const C = chartColors(theme)
   const q = useQuery({ queryKey: ['overview'], queryFn: () => api<OverviewData>('/overview') })
   const m = useQuery({ queryKey: ['model-metrics'], queryFn: () => api<ModelMetrics>('/model/metrics') })
-  const header = <PageHeader title="Overview" description="Portfolio risk at a glance: how many claims came in, how many are High risk, and where they come from." />
-  if (q.isPending) return <div className="space-y-6">{header}<Spinner /></div>
-  if (q.isError) return <div className="space-y-6">{header}<ErrorBox error={q.error} retry={() => q.refetch()} /></div>
+  // the stat tiles sit on the dark band as glass, under the title
+  const header = (tiles?: ReactNode) => (
+    <PageHeader title="Overview" description="Portfolio risk at a glance: how many claims came in, how many are High risk, and where they come from." overlap={false}>
+      {tiles}
+    </PageHeader>
+  )
+  if (q.isPending) return <div className="space-y-6">{header(<GlassStatSkeletons />)}<Spinner tiles={false} rows={8} /></div>
+  if (q.isError) return <div className="space-y-6">{header()}<ErrorBox error={q.error} retry={() => q.refetch()} /></div>
   const { kpis, by_hospital, by_procedure, monthly } = q.data
   const hospitals = [...by_hospital].sort((a, b) => b.flag_rate - a.flag_rate)
   const procedures = [...by_procedure].sort((a, b) => b.flag_rate - a.flag_rate).slice(0, 8)
@@ -51,18 +57,18 @@ export default function Overview() {
 
   return (
     <div className="space-y-6">
-      {header}
-
-      <div className="stagger grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Claims" value={num(kpis.total_claims)} hint={`${num(kpis.health_claims)} health, ${num(kpis.scored_claims)} scored`}
-          icon={<IconClaims className="h-[18px] w-[18px]" />} tone="blue" trend={monthly.map((x) => x.health_claims)} />
-        <Stat label="High risk" value={num(kpis.flagged)} hint={`${pct(kpis.fraud_review_rate)} of scored claims · open the queue`} to="/claims?risk=High"
-          icon={<IconWarning className="h-[18px] w-[18px]" />} tone="red" trend={monthly.map((x) => x.flagged)} />
-        <Stat label="Open alerts" value={num(kpis.open_alerts)} hint="Waiting to be acknowledged" to="/alerts"
-          icon={<IconBell className="h-[18px] w-[18px]" />} tone="amber" />
-        <Stat label="Total claimed" value={rupeesShort(kpis.total_claimed)} hint="Across all claims in the warehouse"
-          icon={<IconCoins className="h-[18px] w-[18px]" />} tone="emerald" />
-      </div>
+      {header(
+        <GlassTiles>
+          <Stat glass label="Claims" value={num(kpis.total_claims)} hint={`${num(kpis.health_claims)} health, ${num(kpis.scored_claims)} scored`}
+            icon={<IconClaims className="h-[18px] w-[18px]" />} tone="blue" trend={monthly.map((x) => x.health_claims)} />
+          <Stat glass label="High risk" value={num(kpis.flagged)} hint={`${pct(kpis.fraud_review_rate)} of scored claims · open the queue`} to="/claims?risk=High"
+            icon={<IconWarning className="h-[18px] w-[18px]" />} tone="red" trend={monthly.map((x) => x.flagged)} />
+          <Stat glass label="Open alerts" value={num(kpis.open_alerts)} hint="Waiting to be acknowledged" to="/alerts"
+            icon={<IconBell className="h-[18px] w-[18px]" />} tone="amber" />
+          <Stat glass label="Total claimed" value={rupeesShort(kpis.total_claimed)} hint="Across all claims in the warehouse"
+            icon={<IconCoins className="h-[18px] w-[18px]" />} tone="emerald" />
+        </GlassTiles>,
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card title="Health claims per month" subtitle="All health claims received">

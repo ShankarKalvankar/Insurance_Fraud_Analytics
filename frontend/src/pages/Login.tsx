@@ -37,9 +37,9 @@ export default function Login() {
   }
 
   return (
-    // The whole page sits on the blurred office picture (dark in both themes); the form is a card on top of it.
+    // The whole page sits on the dark abstract background (the same in both themes); the form is a card on top of it.
     <div className="relative isolate grid min-h-screen overflow-hidden bg-shell lg:grid-cols-[1.1fr_1fr]">
-      <div aria-hidden="true" className="hero-photo animate-ken-burns absolute inset-0 -z-10" />
+      <div aria-hidden="true" className="hero-bg animate-ken-burns absolute inset-0 -z-10" />
       <div aria-hidden="true" className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_75%_50%,rgb(6_11_23/0)_0%,rgb(6_11_23/0.45)_70%)]" />
       <div aria-hidden="true" className="animate-drift absolute -top-40 -left-32 -z-10 h-[30rem] w-[30rem] rounded-full bg-brand-600/25 blur-3xl" />
 
