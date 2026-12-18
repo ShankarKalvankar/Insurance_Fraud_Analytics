@@ -858,7 +858,7 @@ def _ctx(**kw):
 # Each bad text below is (a shortened form of) something qwen2.5:3b really wrote in the check on DEMO-CLM-011549.
 GOOD_SUMMARY = (
     "This claim is flagged for review: it is 2.66x the procedure norm of 320,000 (hybrid score 97.55). "
-    "The bill total is 571,500 vs claimed 850,200, and policy_number is low confidence in the discharge summary."
+    "The bill total of 571,500 does not match the claimed 850,200, and policy_number is low confidence in the discharge summary."
 )
 
 
@@ -910,8 +910,8 @@ def test_report_summary_is_rejected_when_it_breaks_a_rule(text, why):
     [
         GOOD_SUMMARY,
         "The claim is flagged for review. The bill total differs from the amount claimed, and the ML score is 0.15.",
-        "Flagged for review: the document bill total 571,500 vs claimed 850,200 does not agree. policy number is uncertain.",
-        "Flagged for review: a figure of 571,500 against 850,200 claimed is in the documents (no field named).",
+        "Flagged for review: the document bill total 571,500 vs claimed 850,200 does not match. policy number is uncertain.",
+        "Flagged for review: a figure of 571,500 against 850,200 claimed differs in the documents (no field named).",
     ],
 )
 def test_report_summary_that_follows_the_rules_is_accepted(text):
@@ -1088,8 +1088,8 @@ GOOD_VERDICT = {
     "evidence": ["score:hybrid", "rule:AMOUNT_VS_NORM"],
     "recommended_action": "refer_to_siu",
     "summary": (
-        "Flagged for review: the claim is 2.66x the procedure norm and the bill total 571,500 vs claimed "
-        "850,200 needs checking."
+        "Flagged for review: the claim is 2.66x the procedure norm and the bill total 571,500 does not match "
+        "the claimed 850,200."
     ),
 }
 # what qwen2.5:3b really wrote (shortened): a "fraud probability", a dollar sign, "fraudulent billing", a raw float
@@ -1217,7 +1217,7 @@ def test_the_exact_ml_sentence_passes_in_the_summary_and_in_the_verdict():
     from app.agent.schemas import ReportNarrative
 
     summary = (
-        f"This claim is flagged for review. {ML_SENTENCE}. The bill total is 571,500 vs claimed 850,200, "
+        f"This claim is flagged for review. {ML_SENTENCE}. The bill total of 571,500 does not match the claimed 850,200, "
         "and policy_number is low confidence."
     )
     check_narrative(ReportNarrative(summary=summary), _ctx())
@@ -1291,7 +1291,9 @@ def test_high_or_low_for_the_ml_score_is_still_rejected(text):
     from app.agent.report_check import check_verdict
 
     with pytest.raises(ValueError, match="high or low"):
-        check_verdict(_verdict(summary=text + " The bill total 571,500 vs claimed 850,200."), _ctx())
+        check_verdict(
+            _verdict(summary=text + " The bill total 571,500 does not match the claimed 850,200."), _ctx()
+        )
 
 
 @pytest.mark.parametrize(
@@ -1308,7 +1310,10 @@ def test_high_or_low_for_the_ml_score_is_still_rejected(text):
 def test_low_confidence_about_another_field_next_to_the_ml_score_passes(text):
     from app.agent.report_check import check_verdict
 
-    check_verdict(_verdict(summary=text + " The bill total 571,500 vs claimed 850,200 is flagged."), _ctx())
+    check_verdict(
+        _verdict(summary=text + " The bill total 571,500 does not match the claimed 850,200 is flagged."),
+        _ctx(),
+    )
 
 
 # ------------------------------------------------------------------ verdict: risk agreement, floor, repeats, mismatch
@@ -1319,16 +1324,23 @@ def test_risk_text_must_agree_with_the_risk_field(client):
     ctx = _ctx(risk_band="Medium")
     v = _verdict(
         risk="medium",
-        summary="The claim is flagged as high risk because it is 2.66x the norm; the bill total 571,500 vs claimed 850,200.",
+        summary="The claim is flagged as high risk because it is 2.66x the norm; the bill total 571,500 does not match the claimed 850,200.",
     )
     with pytest.raises(ValueError, match="risk field is medium"):
         check_verdict(v, ctx)
     check_verdict(
-        _verdict(risk="medium", summary="Medium risk: the bill total 571,500 vs claimed 850,200."), ctx
+        _verdict(
+            risk="medium", summary="Medium risk: the bill total 571,500 does not match the claimed 850,200."
+        ),
+        ctx,
     )
     # "High risk band" is a fact about the band, not a risk statement
     check_verdict(
-        _verdict(risk="high", summary="In the High risk band, bill total 571,500 vs claimed 850,200."), _ctx()
+        _verdict(
+            risk="high",
+            summary="In the High risk band, bill total 571,500 does not match the claimed 850,200.",
+        ),
+        _ctx(),
     )
 
 
@@ -1338,11 +1350,16 @@ def test_structured_risk_cannot_be_lower_than_the_band(risk):
 
     with pytest.raises(ValueError, match="High band"):
         check_verdict(
-            _verdict(risk=risk, summary="Needs review: bill total 571,500 vs claimed 850,200."), _ctx()
+            _verdict(
+                risk=risk, summary="Needs review: bill total 571,500 does not match the claimed 850,200."
+            ),
+            _ctx(),
         )
     # a Medium band may be medium or high, not low
     check_verdict(
-        _verdict(risk="medium", summary="Needs review: bill total 571,500 vs claimed 850,200."),
+        _verdict(
+            risk="medium", summary="Needs review: bill total 571,500 does not match the claimed 850,200."
+        ),
         _ctx(risk_band="Medium"),
     )
     with pytest.raises(ValueError, match="Medium band"):
@@ -1353,9 +1370,9 @@ def test_a_repeated_sentence_is_removed_not_rejected():
     from app.agent.report_check import check_narrative, check_verdict, dedupe_sentences
     from app.agent.schemas import ReportNarrative
 
-    s = "The claim is 2.66x the procedure norm. Bill total 571,500 vs claimed 850,200. The claim is 2.66x the procedure norm."
+    s = "The claim is 2.66x the procedure norm. Bill total 571,500 does not match the claimed 850,200. The claim is 2.66x the procedure norm."
     assert dedupe_sentences(s) == (
-        "The claim is 2.66x the procedure norm. Bill total 571,500 vs claimed 850,200."
+        "The claim is 2.66x the procedure norm. Bill total 571,500 does not match the claimed 850,200."
     )
     assert dedupe_sentences("Ratio 0.151 is noted. ratio 0.151 is noted") == "Ratio 0.151 is noted."
     v = _verdict(summary=s)
@@ -1378,17 +1395,40 @@ def test_verdict_summary_must_name_the_document_mismatch():
         check_verdict(no_mismatch, _ctx())
     check_verdict(_verdict(summary="Flagged for review: bill total mismatch."), _ctx())  # named
     check_verdict(
-        _verdict(summary="Flagged: the bill is 571,500 against a claim of 850,200."), _ctx()
+        _verdict(summary="Flagged: the bill is 571,500 does not match the claim of 850,200."), _ctx()
     )  # figures
     check_verdict(no_mismatch, _ctx(doc_mismatches=[]))  # nothing to name when the documents agree
 
 
-def test_graph_risk_below_band_then_good_verdict_is_retried_once_with_the_reason(client):
-    low = {**GOOD_VERDICT, "risk": "medium"}
-    llm = _InvLLM([low, GOOD_VERDICT])
-    steps, st, _ = _run_graph(llm, "inv-floor-retry")
-    assert llm.calls == 2 and steps["investigate"]["status"] == "ok"
-    assert "High band" in llm.prompts[1] and st["verdict"]["risk"] == "high"
+def test_risk_and_action_come_from_code_whatever_the_model_says(client):
+    """The model asks for 'medium' and 'clear' on a High-band claim: its text is judged, its risk fields are not used."""
+    lowball = {**GOOD_VERDICT, "risk": "low", "confidence": 0.99, "recommended_action": "clear"}
+    llm = _InvLLM([lowball])
+    steps, st, interrupted = _run_graph(llm, "inv-code-risk")
+    v = st["verdict"]
+    assert llm.calls == 1 and steps["investigate"]["status"] == "ok" and interrupted
+    assert (
+        v["risk"] == "high"
+        and v["recommended_action"] in ("hold", "refer_to_siu")
+        and v["confidence"] != 0.99
+    )
+    assert v["summary"] == GOOD_VERDICT["summary"]  # the text is the model's
+    assert (
+        "set by code" in steps["investigate"]["summary"]
+        and "written by the model" in steps["investigate"]["summary"]
+    )
+    assert "decided by code" in llm.prompts[0] and "(high)" in llm.prompts[0]
+
+
+def test_model_text_that_contradicts_the_codes_risk_is_rejected_then_falls_back(client):
+    contradicts = {
+        **GOOD_VERDICT,
+        "summary": "Low risk: the bill total 571,500 does not match the claimed 850,200.",
+    }
+    llm = _InvLLM([contradicts, contradicts])
+    steps, st, _ = _run_graph(llm, "inv-contradict")
+    assert llm.calls == 2 and steps["investigate"]["status"] == "fallback"
+    assert "risk field is high" in steps["investigate"]["summary"] and st["verdict"]["risk"] == "high"
 
 
 def test_graph_missing_mismatch_twice_falls_back_to_a_verdict_that_names_it(client):
@@ -1430,9 +1470,7 @@ def test_the_precomputed_difference_passes_and_a_wrong_one_is_rejected():
     from app.agent.schemas import ReportNarrative
 
     ctx = _ctx(fact_texts=[*derived_facts([MISMATCH])])
-    good = (
-        "The bill total 571,500 vs claimed 850,200 is a gap of 278,700, so the claim is flagged for review."
-    )
+    good = "The bill total 571,500 does not match the claimed 850,200 is a gap of 278,700, so the claim is flagged for review."
     check_narrative(ReportNarrative(summary=good), ctx)
     check_verdict(_verdict(summary=good), ctx)
     bad = good.replace("278,700", "288,700")  # what qwen2.5:3b wrote, twice
@@ -1454,7 +1492,7 @@ def test_prompts_carry_the_calculated_difference_and_the_copy_only_rule(client):
                 self.prompts.append(user)
                 return (
                     schema(
-                        summary="Flagged for review: bill total 571,500 vs claimed 850,200, a gap of 278,700."
+                        summary="Flagged for review: bill total 571,500 does not match the claimed 850,200, a gap of 278,700."
                     ),
                     self._usage(),
                 )
@@ -1473,7 +1511,7 @@ def test_a_summary_with_the_right_difference_is_accepted_in_the_graph(client):
         [
             {
                 **GOOD_VERDICT,
-                "summary": "Flagged for review: bill total 571,500 vs claimed 850,200, a gap of 278,700.",
+                "summary": "Flagged for review: bill total 571,500 does not match the claimed 850,200, a gap of 278,700.",
             }
         ]
     )
@@ -1485,4 +1523,69 @@ def test_the_full_fallback_reason_is_kept_in_the_step(client):
     bad = {**GOOD_VERDICT, "summary": "Flagged for review: the claim is 2.66x the procedure norm."}
     steps, _, _ = _run_graph(_InvLLM([bad, bad]), "inv-fullreason")
     msg = steps["investigate"]["summary"]
-    assert "document word alone is not enough" in msg and msg.endswith("used the deterministic summary")
+    assert (
+        "document word alone is not enough" in msg
+        and "from code" in msg
+        and msg.endswith("text from the deterministic summary")
+    )
+
+
+# ------------------------------------------------------------------ a mismatch must be said to be one
+RUN_SUMMARY = (  # the summary the model wrote in the last real run (it passed before this rule)
+    "The claim for PROC-CARD-PTCA1 at H05 is flagged for review with an ML ranking score of 0.151. The claim "
+    "amount of 850,200 is 2.66x the procedure norm of 320,000, and the bill total is 571,500. The claim is also "
+    "2.54x the severity-model estimate, and the policy_number in the Discharge summary is low confidence."
+)
+FIXED_SUMMARY = (
+    "The claim for PROC-CARD-PTCA1 at H05 is flagged for review. The bill total of 571,500 does not match the "
+    "claimed amount of 850,200 (difference 278,700). The policy_number in the Discharge summary is low confidence."
+)
+
+
+def test_a_number_without_a_statement_that_it_differs_is_rejected_and_a_clear_statement_passes():
+    from app.agent.report_check import check_narrative, check_verdict, derived_facts
+    from app.agent.schemas import ReportNarrative
+
+    ctx = _ctx(fact_texts=[*derived_facts([MISMATCH]), "ML ranking score 0.151", "2.54x", "320,000", "2.66x"])
+    for check, make in (
+        (check_narrative, lambda t: ReportNarrative(summary=t)),
+        (check_verdict, lambda t: _verdict(summary=t)),
+    ):
+        with pytest.raises(ValueError, match="does not match the claim"):
+            check(make(RUN_SUMMARY), ctx)
+        check(make(FIXED_SUMMARY), ctx)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "The bill total 571,500 does not match the claimed 850,200.",
+        "The bill total differs from the claimed amount (571,500 vs 850,200).",
+        "There is a bill total mismatch.",
+        "The bill total of 571,500 disagrees with the claim of 850,200.",
+    ],
+)
+def test_the_wordings_that_say_it_differs_are_allowed(said):
+    from app.agent.report_check import check_narrative
+    from app.agent.schemas import ReportNarrative
+
+    check_narrative(ReportNarrative(summary="Flagged for review. " + said), _ctx())
+
+
+def test_the_word_must_be_in_a_sentence_about_the_mismatch():
+    """'differs' about something else does not excuse a bare bill total."""
+    from app.agent.report_check import check_narrative
+    from app.agent.schemas import ReportNarrative
+
+    with pytest.raises(ValueError, match="does not match the claim"):
+        check_narrative(
+            ReportNarrative(
+                summary="The bill total is 571,500. The severity estimate differs from the norm."
+            ),
+            _ctx(),
+        )
+
+
+def test_the_mock_provider_still_passes_every_check_first_time(client):
+    steps, st, _ = _run_graph(MockLLM(), "inv-mock-ok2")
+    assert steps["investigate"]["status"] == "ok" and "mismatch" in st["verdict"]["summary"].lower()

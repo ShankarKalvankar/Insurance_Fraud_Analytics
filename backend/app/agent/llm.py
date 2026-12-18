@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from ..config import Settings, get_settings
 from .report_check import round_long_floats
-from .schemas import ClaimSummary, DocExtraction, ExtractedField, ReportNarrative, Verdict
+from .schemas import ClaimSummary, DocExtraction, ExtractedField, ReportNarrative, Verdict, VerdictText
 
 log = logging.getLogger("fraud.agent.llm")
 
@@ -176,7 +176,8 @@ class MockLLM(BaseLLM):
         if task == "doc_extract":
             return self._doc_extract(context), self._usage()
         if task == "investigate":
-            return self._investigate(context), self._usage()
+            v = self._investigate(context)
+            return VerdictText(reasons=v.reasons, evidence=v.evidence, summary=v.summary), self._usage()
         if task == "report_summary":
             return self._report_summary(context), self._usage()
         if (
@@ -201,7 +202,9 @@ class MockLLM(BaseLLM):
     def _report_summary(ctx: dict) -> ReportNarrative:
         top = [r.rstrip(".") + "." for r in ctx.get("reason_texts", [])[:2]]
         doc = (
-            " Document check: " + "; ".join(ctx.get("doc_lines", [])) + "."
+            (" Document check found a mismatch: " if ctx.get("doc_mismatches") else " Document check: ")
+            + "; ".join(ctx.get("doc_lines", []))
+            + "."
             if ctx.get("doc_has_findings")
             else ""
         )
@@ -250,7 +253,11 @@ class MockLLM(BaseLLM):
             summary=(
                 f"{risk.capitalize()} risk (hybrid score {ctx.get('hybrid_score')}, band {band}). "
                 + " ".join(r.rstrip(".") + "." for r in reasons[:3])
-                + (" Document check: " + "; ".join(ctx["doc_lines"]) + "." if ctx.get("doc_lines") else "")
+                + (
+                    " Document check found a mismatch: " + "; ".join(ctx["doc_lines"]) + "."
+                    if ctx.get("doc_lines")
+                    else ""
+                )
                 + f" Recommended action: {action.replace('_', ' ')}."
             ),
         )

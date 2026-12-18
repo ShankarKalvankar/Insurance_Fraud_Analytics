@@ -238,8 +238,29 @@ def check_narrative(n: ReportNarrative, ctx: dict) -> None:
     _check_mismatches_named(text, ctx, "")
 
 
+# A mismatch must be said to be one: "does not match", "differs from", "mismatch"... Naming the field or giving its
+# number is not enough ("the bill total is 571,500" does not tell a reader the bill and the claim disagree).
+_DIFFERS = re.compile(
+    r"mismatch|differ|(?:does|do|did)(?:n't| not) match|not match|discrepan|disagree|inconsisten|conflict",
+    re.IGNORECASE,
+)
+
+
+def _says_it_differs(text: str, mm: dict) -> bool:
+    """Some sentence that names the field (or gives one of its figures) also says the values differ."""
+    for sent in re.split(r"(?<=[.!?])\s+|\n", text):
+        low = sent.lower()
+        nums = _numbers(sent)
+        about = any(a in low for a in mm["names"]) or any(
+            abs(x - y) < 1e-9 for x in mm["figures"] for y in nums
+        )
+        if about and _DIFFERS.search(sent):
+            return True
+    return False
+
+
 def _check_mismatches_named(text: str, ctx: dict, what: str) -> None:
-    """Every document mismatch is named, or both its figures are given."""
+    """Every document mismatch is named (or both figures given) and said to differ."""
     pre = f"{what}: " if what else ""
     nums = _numbers(text)
     low = text.lower()
@@ -253,6 +274,12 @@ def _check_mismatches_named(text: str, ctx: dict, what: str) -> None:
                 + f"name the mismatched field '{mm['field']}'"
                 + (f" or give both figures ({hint})" if hint else "")
                 + ": a document word alone is not enough"
+            )
+        if mm["field"] != "file" and not _says_it_differs(text, mm):
+            raise ValueError(
+                pre + f"say that the {mm['field'].replace('_', ' ')} does not match the claim "
+                "(for example 'does not match', 'differs from' or 'mismatch'): "
+                "giving the number alone does not say so"
             )
 
 

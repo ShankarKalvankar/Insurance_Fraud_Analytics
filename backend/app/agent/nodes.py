@@ -27,7 +27,7 @@ from .report_check import (
     ml_score_text,
     round_floats,
 )
-from .schemas import DocExtraction, ReportNarrative, Verdict
+from .schemas import DocExtraction, ReportNarrative, Verdict, VerdictText
 from .state import AgentState, jsonable, now_iso, step_record
 from .tools import make_tools
 
@@ -85,7 +85,7 @@ def evidence_catalog(state: AgentState) -> dict[str, str]:
     return cat
 
 
-def check_evidence(v: Verdict, catalog: dict[str, str]) -> None:
+def check_evidence(v: Verdict | VerdictText, catalog: dict[str, str]) -> None:
     bad = [e for e in v.evidence if e not in catalog]
     if bad:
         raise ValueError(f"evidence ids not in the catalogue: {bad}")
@@ -517,14 +517,18 @@ class Nodes:
         listing = "\n".join(
             f"- {i}: {P.wrap_untrusted(t) if i.startswith('doc:') else t}" for i, t in cat.items()
         )
+        base = MockLLM._investigate(ctx)  # risk, confidence and action: from code, never from the model
         user = self._prep(
             f"Claim {state['claim_id']}. Band {state.get('risk_band')}, hybrid {state.get('hybrid_score')}, "
             f"rules {state.get('rule_score')}.\n"
             f"Evidence catalogue (cite ids only from this list):\n{listing}\n"
             + "".join(f"Calculated by code, copy as written: {d}\n" for d in derived_facts(mism))
             + "\n"
-            "Return a verdict: risk (low|medium|high), confidence 0-1, reasons, evidence (ids), recommended_action "
-            "(clear|request_documents|hold|refer_to_siu) and a short summary. Do not cite anything outside the catalogue. "
+            f"The risk level ({base.risk}) and the recommended action ({base.recommended_action.replace('_', ' ')}) "
+            "are decided by code from the band, rules and document findings: do not set or change them, and "
+            f"do not write any other risk level in your text. Return: reasons (a list), evidence (ids) and a short "
+            "summary. "
+            "Do not cite anything outside the catalogue. "
             f"Wording rules: {COPY_ONLY} Copy facts from the list above; do not evaluate or describe any score as high or low; use "
             "only numbers that appear above, rounded to at most 2 decimals; write no currency symbol; when you "
             f"mention the ML score copy this sentence exactly: \"{ml_score_text(state.get('ml_score'))}\"; say a claim is "
@@ -534,35 +538,47 @@ class Nodes:
         )
         seen: dict = {}
 
-        def _validate(v: Verdict) -> None:
+        def _validate(t: VerdictText) -> None:
             seen.clear()
-            v.reasons = dedupe_reasons(v.reasons)  # the same reason twice is shown once
-            check_evidence(v, cat)  # unchanged: ids must be in the catalogue
+            t.reasons = dedupe_reasons(t.reasons)  # the same reason twice is shown once
+            check_evidence(t, cat)  # unchanged: ids must be in the catalogue
+            # the model's text is checked as part of the verdict the code decided (so "low risk" for a High
+            # claim contradicts it), with every wording, number, repetition and document-mismatch check
+            cand = base.model_copy(
+                update={"reasons": t.reasons, "evidence": t.evidence, "summary": t.summary}
+            )
             try:
-                check_verdict(v, vctx)
+                check_verdict(cand, vctx)
             except ValueError as e:
                 seen["wording"] = str(e)
                 raise
+            t.summary = cand.summary  # a repeated sentence has been dropped
 
         try:
-            v, usage = self.llm.structured(
-                "investigate", Verdict, P.SYSTEM_BASE, user, context=ctx, validate=_validate
+            t, usage = self.llm.structured(
+                "investigate", VerdictText, P.SYSTEM_BASE, user, context=ctx, validate=_validate
             )
         except Exception as e:  # noqa: BLE001 - any failure here is reported, never raised
             if seen.get("wording") and not isinstance(e, LLMProviderError):
                 # The model's wording failed the check twice: use the deterministic verdict the mock builds from
                 # the same data. The approval floor still applies, so a person decides a High-band claim.
-                fb = MockLLM._investigate(ctx)
-                msg = f"Fallback: model wording rejected twice ({seen['wording']}); used the deterministic summary"
+                msg = (
+                    f"Fallback: model wording rejected twice ({seen['wording']}); risk and action from code, "
+                    "text from the deterministic summary"
+                )
                 return {
-                    "verdict": fb.model_dump(),
+                    "verdict": base.model_dump(),
                     "trace": [step_record("investigate", t0, "fallback", msg)],
                 }
             return {
                 "verdict": None,
                 "trace": [step_record("investigate", t0, "failed", f"No valid verdict: {str(e)[:400]}")],
             }
-        msg = f"Risk {v.risk} ({v.confidence:.2f}), action {v.recommended_action}, {len(v.evidence)} evidence item(s)"
+        v = base.model_copy(update={"reasons": t.reasons, "evidence": t.evidence, "summary": t.summary})
+        msg = (
+            f"Risk {v.risk} ({v.confidence:.2f}) and action {v.recommended_action}: set by code; "
+            f"summary and {len(v.reasons)} reason(s) written by the model; {len(v.evidence)} evidence item(s)"
+        )
         return {"verdict": v.model_dump(), "trace": [step_record("investigate", t0, "ok", msg, usage)]}
 
     # 6 ------------------------------------------------------------------------------- approve (human in the loop)

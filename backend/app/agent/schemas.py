@@ -34,6 +34,15 @@ class Verdict(BaseModel):
     summary: str = Field(min_length=1, max_length=1500)
 
 
+class VerdictText(BaseModel):
+    """What the model writes for the verdict: the wording and the evidence it cites. Risk, confidence and the
+    recommended action are set by code (see Nodes.investigate), never by the model."""
+
+    reasons: list[str] = Field(min_length=1, max_length=8)
+    evidence: list[str] = Field(min_length=1, max_length=20)  # ids from the evidence catalogue only
+    summary: str = Field(min_length=1, max_length=1500)
+
+
 class HumanDecision(BaseModel):
     decision: Literal["approve", "reject", "override"]
     comment: str = Field(min_length=3, max_length=2000)
