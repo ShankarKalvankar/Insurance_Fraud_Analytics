@@ -37,7 +37,16 @@ from ..config import get_settings
 from ..db import duck, sqlite_session
 from ..ml import features as F
 from ..ml.scoring import Scorer
-from ..models_sql import AgentRun, Decision, RunStep, Upload, UploadedClaim, UploadedDocument, now
+from ..models_sql import (
+    AgentRun,
+    Decision,
+    ReportHandoff,
+    RunStep,
+    Upload,
+    UploadedClaim,
+    UploadedDocument,
+    now,
+)
 from . import claims_service as cs
 from . import docs_service as ds
 from . import upload_validation as V
@@ -737,6 +746,7 @@ def delete_upload(session, user: str, upload_id: str) -> dict:
         run_ids = list(session.scalars(select(AgentRun.run_id).where(AgentRun.claim_id.in_(claim_ids))))
         if run_ids:
             session.execute(RunStep.__table__.delete().where(RunStep.run_id.in_(run_ids)))
+            session.execute(ReportHandoff.__table__.delete().where(ReportHandoff.run_id.in_(run_ids)))
             session.execute(AgentRun.__table__.delete().where(AgentRun.run_id.in_(run_ids)))
     n_docs = session.execute(
         UploadedDocument.__table__.delete().where(UploadedDocument.upload_id == upload_id)
@@ -1246,6 +1256,7 @@ def claim_rows(session, eff: dict, claims: list[UploadedClaim]) -> list[dict]:
                 "status": status,
                 "run_id": run.run_id if run else None,
                 "run_status": run.status if run else None,
+                "has_report": bool(run and run.report),
             }
         )
     return out

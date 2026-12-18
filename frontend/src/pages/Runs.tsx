@@ -2,11 +2,45 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, qs } from '../lib/api'
 import { dateTime } from '../lib/format'
-import type { Paged, Run } from '../lib/types'
+import type { Paged, ReportHandoff, Run } from '../lib/types'
 import Pager from '../components/Pager'
 import { StatusBadge } from '../components/RunView'
 import { ACTION_LABEL, cap, duration } from '../lib/runUi'
 import { Empty, ErrorBox, RiskBadge, Spinner } from '../components/ui'
+
+/** Reports sent to a person or team inside the app, newest first. */
+function SentReports() {
+  const q = useQuery({ queryKey: ['reports-sent'], queryFn: () => api<{ items: ReportHandoff[] }>('/reports/sent?limit=50') })
+  return (
+    <section aria-label="Sent reports" className="space-y-2">
+      <h2 className="text-base font-semibold">Sent reports</h2>
+      {q.isPending && <Spinner rows={2} />}
+      {q.isError && <ErrorBox error={q.error} retry={() => q.refetch()} />}
+      {q.data && q.data.items.length === 0 && <Empty title="No reports sent yet.">Open a claim with a finished investigation and press Send on its case report.</Empty>}
+      {q.data && q.data.items.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
+          <table className="w-full text-sm">
+            <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
+              <tr><th className="px-3 py-2">Sent</th><th>Claim</th><th>Run</th><th>To</th><th>By</th><th className="pr-3">Note</th></tr>
+            </thead>
+            <tbody>
+              {q.data.items.map((h) => (
+                <tr key={h.id} className="border-t border-slate-100">
+                  <td className="px-3 py-2 tabular-nums whitespace-nowrap">{dateTime(h.sent_at)}</td>
+                  <td><Link className="hover:underline" to={`/claims/${h.claim_id}`}>{h.claim_id}</Link></td>
+                  <td><Link className="text-sky-800 hover:underline" to={`/runs/${h.run_id}`}>{h.run_id}</Link></td>
+                  <td>{h.sent_to}</td>
+                  <td>{h.sent_by}</td>
+                  <td className="pr-3 text-slate-600">{h.note || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  )
+}
 
 const STATUSES = ['running', 'waiting_for_approval', 'completed', 'failed', 'cleared']
 const PAGE = 25
@@ -68,7 +102,7 @@ export default function Runs() {
           <Pager page={page} pageSize={PAGE} total={q.data.total} onPage={(p) => set('page', String(p))} />
         </>
       )}
+      <SentReports />
     </div>
   )
 }
-

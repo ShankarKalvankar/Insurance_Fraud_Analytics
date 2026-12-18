@@ -23,7 +23,7 @@ export default function RunDetailPage() {
     <div className="space-y-4">
       <Link to="/runs" className="text-sm text-sky-700 hover:underline">← Agent runs</Link>
       <h1 className="text-xl font-semibold">Run {runId} <span className="text-base font-normal text-slate-500">on <Link className="text-sky-800 hover:underline" to={`/claims/${d.data.claim_id}`}>{d.data.claim_id}</Link></span></h1>
-      <Card title="Progress, verdict and decision"><RunView key={runId} runId={runId} onChange={() => void d.refetch()} /></Card>
+      <Card title="Progress, verdict and decision"><RunView key={runId} runId={runId} onChange={() => void d.refetch()} reportOpen /></Card>
       <Card title="Node-by-node trace"><RunTrace steps={d.data.steps} /></Card>
     </div>
   )

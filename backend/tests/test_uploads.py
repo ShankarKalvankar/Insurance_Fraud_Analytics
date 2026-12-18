@@ -1193,3 +1193,83 @@ def test_summary_of_a_batch_with_nothing_accepted(client):
     uid = r.json()["upload_id"]
     s = client.get(f"/api/uploads/{uid}/summary").json()
     assert s["scored"] == 0 and s["top_claims"] == [] and "nothing to score" in s["text"]
+
+
+# ------------------------------------------------------------------------------------------------ case report: PDF and send
+@pytest.fixture(scope="module")
+def finished_run(client):
+    single(client, "REP-1", [], claim_amount="850200")
+    r = client.post("/api/claims/REP-1/investigate")
+    assert r.status_code == 202, r.text
+    run = wait_run(client, r.json()["run_id"], ("waiting_for_approval", "completed", "failed"))
+    if run["status"] == "waiting_for_approval":
+        client.post(f"/api/runs/{run['run_id']}/decision", json={"decision": "approve", "comment": "checked"})
+        run = wait_run(client, run["run_id"], ("completed", "failed"))
+    assert run["status"] == "completed" and run["report"], run["status"]
+    return run
+
+
+def test_report_downloads_as_a_pdf_and_is_audited(client, finished_run):
+    import pymupdf
+
+    rid = finished_run["run_id"]
+    r = client.get(f"/api/runs/{rid}/report.pdf")
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
+    assert r.content[:5] == b"%PDF-" and f"case_report_REP-1_{rid}.pdf" in r.headers["content-disposition"]
+    text = "".join(p.get_text() for p in pymupdf.open(stream=r.content, filetype="pdf"))
+    assert "Case report: REP-1" in text and rid in text and "a person decides" in text
+    audit = client.get("/api/audit", params={"claim_id": "REP-1"}).json()["items"]
+    assert any(a["action"] == "report.download" for a in audit)
+    # the uploaded claim's row says a report is ready
+    upload_id = client.get("/api/claims/REP-1").json()["upload"]["upload_id"]
+    (row,) = client.get(f"/api/uploads/{upload_id}/claims").json()["items"]
+    assert row["has_report"] is True
+
+
+def test_report_pdf_needs_a_report_and_the_login(client, sample_upload):
+    from app.main import create_app
+
+    with TestClient(create_app()) as anon:
+        assert anon.get("/api/runs/RUN-X/report.pdf").status_code == 401
+        assert anon.post("/api/runs/RUN-X/handoffs", json={"to": "SIU"}).status_code == 401
+        assert anon.get("/api/reports/sent").status_code == 401
+    assert client.get("/api/runs/RUN-NOPE/report.pdf").status_code == 404
+
+
+def test_report_text_is_escaped_in_the_pdf():
+    from app.services.report_service import report_html
+
+    h = report_html("# T\n- <script>alert(1)</script> & **<b>x</b>**")
+    assert "<script>" not in h and "&lt;script&gt;" in h and "<b>&lt;b&gt;x&lt;/b&gt;</b>" in h
+
+
+def test_send_report_inside_the_app(client, finished_run):
+    rid = finished_run["run_id"]
+    assert client.get("/api/reports/recipients").json()["recipients"]
+    assert client.post(f"/api/runs/{rid}/handoffs", json={"to": "x"}).status_code == 422  # too short
+    r = client.post(
+        f"/api/runs/{rid}/handoffs", json={"to": "Medical reviewer", "note": "please check\x00 the bill"}
+    )
+    assert r.status_code == 201, r.text
+    h = r.json()
+    assert (
+        h["sent_to"] == "Medical reviewer"
+        and h["note"] == "please check  the bill"
+        and h["sent_by"] == "tester"
+    )
+    assert [x["id"] for x in client.get(f"/api/runs/{rid}/handoffs").json()["items"]] == [h["id"]]
+    assert any(x["id"] == h["id"] for x in client.get("/api/reports/sent").json()["items"])
+    ev = client.get("/api/claims/REP-1/events").json()
+    assert any(e["status"] == "Report sent to Medical reviewer by tester" for e in ev)
+    assert [e["event_ts"] for e in ev] == sorted(e["event_ts"] for e in ev)
+    audit = client.get("/api/audit", params={"claim_id": "REP-1"}).json()["items"]
+    assert any(a["action"] == "report.send" and a["after"]["sent_to"] == "Medical reviewer" for a in audit)
+
+
+def test_a_run_without_a_report_cannot_be_sent(client):
+    single(client, "REP-WAIT", [], claim_amount="850200")
+    run = client.post("/api/claims/REP-WAIT/investigate").json()
+    run = wait_run(client, run["run_id"], ("waiting_for_approval", "completed", "failed"))
+    if run["status"] == "waiting_for_approval":
+        assert client.post(f"/api/runs/{run['run_id']}/handoffs", json={"to": "SIU"}).status_code == 409
+        assert client.get(f"/api/runs/{run['run_id']}/report.pdf").status_code == 404

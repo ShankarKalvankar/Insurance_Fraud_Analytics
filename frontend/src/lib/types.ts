@@ -304,6 +304,16 @@ export interface UploadedRow {
   status: 'Validated' | 'Scored' | 'Investigated' | 'Decision'
   run_id: string | null
   run_status: RunStatus | null
+  has_report?: boolean
+}
+export interface ReportHandoff {
+  id: number
+  run_id: string
+  claim_id: string
+  sent_to: string
+  note: string
+  sent_by: string
+  sent_at: string
 }
 export interface UploadSummary {
   upload_id: string

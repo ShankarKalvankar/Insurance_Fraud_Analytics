@@ -52,6 +52,19 @@ class Decision(Base):  # used from Phase 4
     decided_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
+class ReportHandoff(Base):
+    """A case report sent to a person or team inside the app (no email). Also written to the audit log."""
+
+    __tablename__ = "report_handoffs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String, index=True)
+    claim_id: Mapped[str] = mapped_column(String, index=True)
+    sent_to: Mapped[str] = mapped_column(String)
+    note: Mapped[str] = mapped_column(Text, default="")
+    sent_by: Mapped[str] = mapped_column(String)
+    sent_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+
+
 class AuditLog(Base):
     __tablename__ = "audit_log"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

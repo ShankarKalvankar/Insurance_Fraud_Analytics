@@ -7,6 +7,7 @@ from ..deps import current_user, get_duck, get_session
 from ..schemas import Page
 from ..services import claims_service as cs
 from ..services import docs_service as ds
+from ..services import report_service as rs
 from ..services import settings_service as st
 from ..services import summary_service as ss
 
@@ -71,11 +72,12 @@ def claim_summary(claim_id: str, con=Depends(get_duck), session=Depends(get_sess
 
 
 @router.get("/claims/{claim_id}/events")
-def claim_events(claim_id: str, con=Depends(get_duck)):
+def claim_events(claim_id: str, con=Depends(get_duck), session=Depends(get_session)):
     ev = cs.get_events(con, claim_id)
     if ev is None:
         raise HTTPException(404, "Claim not found")
-    return ev
+    sent = rs.timeline_events(session, claim_id)
+    return sorted([*ev, *sent], key=lambda e: str(e["event_ts"])) if sent else ev
 
 
 @router.get("/claims/{claim_id}/documents")

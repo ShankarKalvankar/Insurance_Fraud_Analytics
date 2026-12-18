@@ -4,7 +4,8 @@ import json
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from ..agent import graph as G
@@ -15,6 +16,7 @@ from ..db import sqlite_session
 from ..deps import current_user, get_duck, get_session
 from ..models_sql import AgentRun, Decision, RunStep
 from ..services import claims_service as cs
+from ..services import report_service as RS
 from ..services import settings_service as settings_svc
 from ..services.audit_service import audit
 
@@ -232,3 +234,53 @@ def decide(run_id: str, body: HumanDecision, session=Depends(get_session), user=
         raise HTTPException(409, "Decision already recorded for this run")
     R.submit_resume(run_id, decision, user)
     return {"run_id": run_id, "status": "running"}
+
+
+# ------------------------------------------------------------------------------------------------ case reports
+@router.get("/runs/{run_id}/report.pdf")
+def report_pdf(run_id: str, session=Depends(get_session), user=Depends(current_user)):
+    r = _get_run(session, run_id)
+    if not r.report:
+        raise HTTPException(404, "This run has no report yet")
+    body = RS.report_pdf(r)
+    audit(session, user, "report.download", "agent_run", r.run_id, r.claim_id, after={"format": "pdf"})
+    return Response(
+        body,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="case_report_{r.claim_id}_{r.run_id}.pdf"'},
+    )
+
+
+class SendReport(BaseModel):
+    to: str = Field(min_length=2, max_length=80)
+    note: str = Field("", max_length=1000)
+
+
+@router.get("/reports/recipients")
+def recipients():
+    return {"recipients": RS.RECIPIENTS}
+
+
+@router.post("/runs/{run_id}/handoffs", status_code=201)
+def send_report(run_id: str, body: SendReport, session=Depends(get_session), user=Depends(current_user)):
+    """Send the case report to a person or team inside the app (no email). Recorded on the claim and in the audit log."""
+    r = _get_run(session, run_id)
+    try:
+        h = RS.send(session, user, r, body.to, body.note)
+    except LookupError as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return RS.handoff_dict(h)
+
+
+@router.get("/runs/{run_id}/handoffs")
+def run_handoffs(run_id: str, session=Depends(get_session)):
+    _get_run(session, run_id)
+    return {"items": RS.handoffs(session, run_id=run_id)}
+
+
+@router.get("/reports/sent")
+def sent_reports(limit: int = Query(50, ge=1, le=200), session=Depends(get_session)):
+    """Every report sent inside the app, newest first."""
+    return {"items": RS.handoffs(session, limit=limit)}

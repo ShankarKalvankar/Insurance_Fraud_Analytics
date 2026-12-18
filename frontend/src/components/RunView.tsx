@@ -5,7 +5,7 @@ import { dateTime } from '../lib/format'
 import type { Action, RunDetail, RunStep } from '../lib/types'
 import { ACTION_LABEL, NODES, cap } from '../lib/runUi'
 import { useRunStream } from '../lib/useRunStream'
-import Markdown from './Markdown'
+import ReportCard from './ReportCard'
 import { useToast } from './toastContext'
 import { Card, ErrorBox, RiskBadge, Spinner } from './ui'
 
@@ -48,7 +48,7 @@ function seconds(s?: RunStep): string {
 }
 
 /** Live view of one run: step progress, verdict, evidence, decision form, report. Works for running and finished runs. */
-export default function RunView({ runId, onChange }: { runId: string; onChange?: () => void }) {
+export default function RunView({ runId, onChange, reportOpen = false }: { runId: string; onChange?: () => void; reportOpen?: boolean }) {
   const qc = useQueryClient()
   const { steps, phase, error, resume } = useRunStream(runId)
   const detail = useQuery({ queryKey: ['run', runId], queryFn: () => api<RunDetail>(`/runs/${runId}`) })
@@ -96,9 +96,7 @@ export default function RunView({ runId, onChange }: { runId: string; onChange?:
           {d.state.final_action && <p className="mt-1 text-sm">Final action: <strong>{ACTION_LABEL[d.state.final_action] ?? d.state.final_action}</strong></p>}
         </Card>
       )}
-      {d?.report && (
-        <Card title="Case report"><Markdown text={d.report} /></Card>
-      )}
+      {d?.report && <ReportCard runId={runId} claimId={d.claim_id} report={d.report} defaultOpen={reportOpen} />}
       {!d && detail.isPending && <Spinner />}
     </div>
   )

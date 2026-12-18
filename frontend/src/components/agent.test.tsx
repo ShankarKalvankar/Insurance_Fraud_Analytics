@@ -7,6 +7,7 @@ import AgentPanel from './AgentPanel'
 import MockBanner from './MockBanner'
 import { StepText } from './RunView'
 import Markdown from './Markdown'
+import ReportCard from './ReportCard'
 
 const mkStep = (id: number, node: string, status = 'ok', summary = `${node} done`) => ({
   id, node, status, started_at: '2026-12-14T10:00:00', finished_at: '2026-12-14T10:00:01', summary, tokens: null, cost: null,
@@ -85,6 +86,63 @@ describe('agent panel: investigate -> live steps -> pause -> decision -> resume'
     await userEvent.type(within(form).getByLabelText(/Comment/), 'looks wrong')
     await userEvent.click(within(form).getByRole('button', { name: 'Submit decision' }))
     expect(await screen.findByText(/not waiting for approval/)).toBeInTheDocument()
+  })
+})
+
+describe('Case report card', () => {
+  const REPORT = '# Case report: C1\n\n## Summary\nHigh risk band.\n- Claim is 2.66x the procedure norm'
+  it('is closed by default; View shows it, Download PDF fetches the PDF, Send records a handoff', async () => {
+    URL.createObjectURL = vi.fn(() => 'blob:x')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    let sent: unknown[] = []
+    const calls = mockFetch([
+      ['GET', /\/api\/reports\/recipients/, () => ({ recipients: ['SIU (Special Investigations Unit)', 'Medical reviewer'] })],
+      ['GET', /\/api\/runs\/RUN-1\/handoffs/, () => ({ items: sent })],
+      ['GET', /\/api\/runs\/RUN-1\/report\.pdf/, () => new Response('%PDF-1.7', { status: 200, headers: { 'Content-Type': 'application/pdf' } })],
+      ['POST', /\/api\/runs\/RUN-1\/handoffs/, (c) => {
+        sent = [{ id: 1, run_id: 'RUN-1', claim_id: 'C1', sent_to: (c.body as { to: string }).to, note: 'please review', sent_by: 'analyst', sent_at: '2026-12-18T09:00:00' }]
+        return sent[0]
+      }],
+    ])
+    renderApp(<ReportCard runId="RUN-1" claimId="C1" report={REPORT} />)
+    expect(screen.getByText('Case report')).toBeInTheDocument()
+    expect(screen.queryByText('Case report: C1')).not.toBeInTheDocument()  // closed: the report is not shown on top
+    expect(screen.getByText(/The report for C1 is ready/)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'View report' }))
+    expect(screen.getByText('Case report: C1')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Hide report' })).toHaveAttribute('aria-expanded', 'true')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Download PDF' }))
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/runs/RUN-1/report.pdf')).toBe(true))
+
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const form = screen.getByRole('form', { name: 'Send report' })
+    const submit = within(form).getByRole('button', { name: 'Send' })
+    expect(submit).toBeDisabled()  // nobody chosen yet
+    await userEvent.selectOptions(within(form).getByLabelText('Send to'), await within(form).findByRole('option', { name: 'Medical reviewer' }))
+    await userEvent.type(within(form).getByLabelText(/Note/), 'please review')
+    await userEvent.click(submit)
+    const post = await waitFor(() => { const c = calls.find((x) => x.method === 'POST'); expect(c).toBeTruthy(); return c! })
+    expect(post.body).toEqual({ to: 'Medical reviewer', note: 'please review' })
+    expect(await screen.findByText('Medical reviewer', { selector: 'strong' })).toBeInTheDocument()
+    expect(screen.queryByRole('form', { name: 'Send report' })).not.toBeInTheDocument()
+  })
+
+  it('can send to someone not on the list', async () => {
+    const calls = mockFetch([
+      ['GET', /\/api\/reports\/recipients/, () => ({ recipients: ['Team lead'] })],
+      ['GET', /\/api\/runs\/RUN-1\/handoffs/, () => ({ items: [] })],
+      ['POST', /\/api\/runs\/RUN-1\/handoffs/, () => ({ id: 2 })],
+    ])
+    renderApp(<ReportCard runId="RUN-1" claimId="C1" report={REPORT} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const form = screen.getByRole('form', { name: 'Send report' })
+    await userEvent.selectOptions(within(form).getByLabelText('Send to'), 'Someone else…')
+    await userEvent.type(within(form).getByLabelText('Name or team'), 'Priya (claims QA)')
+    await userEvent.click(within(form).getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(calls.find((x) => x.method === 'POST')?.body).toEqual({ to: 'Priya (claims QA)', note: '' }))
   })
 })
 

@@ -190,7 +190,7 @@ export default function UploadResults({ uploadId, onOpen, selected }: { uploadId
                           <td className="px-3">{r.risk_band ? <RiskBadge band={r.risk_band} /> : <span className="text-xs text-slate-500">{scored ? 'Not scored' : 'Scoring…'}</span>}</td>
                           <td className="max-w-md py-1 pr-3 text-xs text-slate-700">{r.why && r.why.length > 0 ? <ul className="list-disc pl-4">{r.why.map((w) => <li key={w}>{w}</li>)}</ul> : <span className="text-slate-400">—</span>}</td>
                           <td>{r.limited_data ? <span className="text-xs text-amber-800" title="The policy or doctor was not found, so defaults were used">⚠ Limited</span> : <span className="text-xs text-slate-500">Full</span>}</td>
-                          <td className="pr-3 text-xs">{r.status}</td>
+                          <td className="pr-3 text-xs">{r.status}{r.has_report && <span className="ml-1 whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-sky-800" title="Open the claim to view, download or send the report">📄 Report</span>}</td>
                         </tr>
                       ))}
                     </tbody>
