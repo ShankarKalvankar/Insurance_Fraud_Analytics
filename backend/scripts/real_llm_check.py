@@ -185,6 +185,8 @@ def show(run: dict, out_dir: Path) -> None:
             print(
                 f"    attempt {c['attempt']}: {'accepted' if c['ok'] else 'rejected: ' + str(c['error'])}  ({c['seconds']}s)"
             )
+            if c.get("text"):  # the full text the model wrote, next to the reason it was rejected
+                print("      model text: " + str(c["text"]).replace("\n", "\n                  "))
     v = run["state"].get("verdict") or {}
     print(
         f"\n  verdict: risk={v.get('risk')} confidence={v.get('confidence')} action={v.get('recommended_action')}"

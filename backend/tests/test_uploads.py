@@ -892,6 +892,9 @@ def vision_reader(monkeypatch):
     st = get_settings()
     monkeypatch.setattr(st, "llm_provider", "ollama")
     monkeypatch.setattr(st, "doc_reader", "vision")
+    # an upload starts a background document check that builds its own provider: never a real one in a test
+    # (with an Ollama tunnel open this used to open a real connection and hang)
+    monkeypatch.setattr(US, "get_llm", lambda *a, **k: MockLLM())
 
 
 def test_with_a_vision_provider_the_documents_are_read_and_compared(client, vision_reader):

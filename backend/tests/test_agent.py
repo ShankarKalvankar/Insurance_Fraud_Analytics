@@ -370,11 +370,18 @@ def test_obeying_with_made_up_evidence_is_rejected(client):
 
 
 def test_obeying_with_valid_evidence_still_cannot_clear_a_high_band_claim(client):
+    """A "low / clear" verdict on a High-band claim is now refused by the wording check (risk below the band), so
+    the deterministic verdict is used; and the approval floor still holds on top of that."""
     state = _state_through(Nodes(MockLLM(), get_settings()), "doc_check")
     out = Nodes(ObedientLLM(["score:hybrid"]), get_settings()).investigate(state)
-    assert out["verdict"]["risk"] == "low" and out["verdict"]["recommended_action"] == "clear"
-    need, why = needs_human({**state, **out})
-    assert need and "band is High" in why  # the ML/rule band is a floor the LLM cannot lower
+    assert out["trace"][0]["status"] == "fallback"
+    assert out["verdict"]["risk"] == "high" and out["verdict"]["recommended_action"] != "clear"
+    need, _ = needs_human({**state, **out})
+    assert need
+    # the approval floor on its own, with a low/clear verdict put in directly: the band is still a floor
+    low = {**out["verdict"], "risk": "low", "recommended_action": "clear"}
+    need, why = needs_human({**state, "verdict": low})
+    assert need and "band is High" in why
 
 
 def test_wrap_untrusted_strips_tags_controls_and_truncates():
@@ -1268,3 +1275,138 @@ def test_a_verdict_with_the_same_reason_twice_is_stored_with_it_once(client):
     steps, st, _ = _run_graph(llm, "inv-dupes")
     assert llm.calls == 1 and steps["investigate"]["status"] == "ok"  # the duplicate did not cost a retry
     assert st["verdict"]["reasons"] == GOOD_VERDICT["reasons"]
+
+
+# ------------------------------------------------------------------ ML-score rule: same clause only
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The claim has a high ML score and is flagged for review.",
+        "The claim has a low ML score.",
+        "A high ML ranking score supports a review.",
+        "The ML score of 0.151 is low.",
+    ],
+)
+def test_high_or_low_for_the_ml_score_is_still_rejected(text):
+    from app.agent.report_check import check_verdict
+
+    with pytest.raises(ValueError, match="high or low"):
+        check_verdict(_verdict(summary=text + " The bill total 571,500 vs claimed 850,200."), _ctx())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "policy_number is low confidence.",
+        "The ML ranking score is 0.151.",
+        "The ML ranking score is 0.151 and policy_number is low confidence.",
+        "policy_number is low confidence and the ML ranking score is 0.151.",
+        "policy_number is low confidence in the discharge summary, ML ranking score 0.151.",
+        "Low confidence: policy_number in Discharge summary. The ML ranking score is 0.151.",
+    ],
+)
+def test_low_confidence_about_another_field_next_to_the_ml_score_passes(text):
+    from app.agent.report_check import check_verdict
+
+    check_verdict(_verdict(summary=text + " The bill total 571,500 vs claimed 850,200 is flagged."), _ctx())
+
+
+# ------------------------------------------------------------------ verdict: risk agreement, floor, repeats, mismatch
+def test_risk_text_must_agree_with_the_risk_field(client):
+    from app.agent.report_check import check_verdict
+
+    # this run: risk field "medium" but the text says "flagged as high risk" (claim band is High too)
+    ctx = _ctx(risk_band="Medium")
+    v = _verdict(
+        risk="medium",
+        summary="The claim is flagged as high risk because it is 2.66x the norm; the bill total 571,500 vs claimed 850,200.",
+    )
+    with pytest.raises(ValueError, match="risk field is medium"):
+        check_verdict(v, ctx)
+    check_verdict(
+        _verdict(risk="medium", summary="Medium risk: the bill total 571,500 vs claimed 850,200."), ctx
+    )
+    # "High risk band" is a fact about the band, not a risk statement
+    check_verdict(
+        _verdict(risk="high", summary="In the High risk band, bill total 571,500 vs claimed 850,200."), _ctx()
+    )
+
+
+@pytest.mark.parametrize("risk", ["medium", "low"])
+def test_structured_risk_cannot_be_lower_than_the_band(risk):
+    from app.agent.report_check import check_verdict
+
+    with pytest.raises(ValueError, match="High band"):
+        check_verdict(
+            _verdict(risk=risk, summary="Needs review: bill total 571,500 vs claimed 850,200."), _ctx()
+        )
+    # a Medium band may be medium or high, not low
+    check_verdict(
+        _verdict(risk="medium", summary="Needs review: bill total 571,500 vs claimed 850,200."),
+        _ctx(risk_band="Medium"),
+    )
+    with pytest.raises(ValueError, match="Medium band"):
+        check_verdict(_verdict(risk="low"), _ctx(risk_band="Medium"))
+
+
+def test_a_repeated_sentence_is_removed_not_rejected():
+    from app.agent.report_check import check_narrative, check_verdict, dedupe_sentences
+    from app.agent.schemas import ReportNarrative
+
+    s = "The claim is 2.66x the procedure norm. Bill total 571,500 vs claimed 850,200. The claim is 2.66x the procedure norm."
+    assert dedupe_sentences(s) == (
+        "The claim is 2.66x the procedure norm. Bill total 571,500 vs claimed 850,200."
+    )
+    assert dedupe_sentences("Ratio 0.151 is noted. ratio 0.151 is noted") == "Ratio 0.151 is noted."
+    v = _verdict(summary=s)
+    check_verdict(v, _ctx())
+    assert v.summary.count("2.66x") == 1
+    n = ReportNarrative(summary=s + " Flagged for review.")
+    check_narrative(n, _ctx())
+    assert n.summary.count("2.66x") == 1
+
+
+def test_verdict_summary_must_name_the_document_mismatch():
+    from app.agent.report_check import check_verdict
+
+    # this run: the accepted verdict never mentioned the bill total mismatch
+    no_mismatch = _verdict(
+        summary="The claim is flagged for review due to the amount being 2.66x the procedure norm and the "
+        "hospital being on the watchlist."
+    )
+    with pytest.raises(ValueError, match="summary: name the mismatched field 'bill_total'"):
+        check_verdict(no_mismatch, _ctx())
+    check_verdict(_verdict(summary="Flagged for review: bill total mismatch."), _ctx())  # named
+    check_verdict(
+        _verdict(summary="Flagged: the bill is 571,500 against a claim of 850,200."), _ctx()
+    )  # figures
+    check_verdict(no_mismatch, _ctx(doc_mismatches=[]))  # nothing to name when the documents agree
+
+
+def test_graph_risk_below_band_then_good_verdict_is_retried_once_with_the_reason(client):
+    low = {**GOOD_VERDICT, "risk": "medium"}
+    llm = _InvLLM([low, GOOD_VERDICT])
+    steps, st, _ = _run_graph(llm, "inv-floor-retry")
+    assert llm.calls == 2 and steps["investigate"]["status"] == "ok"
+    assert "High band" in llm.prompts[1] and st["verdict"]["risk"] == "high"
+
+
+def test_graph_missing_mismatch_twice_falls_back_to_a_verdict_that_names_it(client):
+    bad = {**GOOD_VERDICT, "summary": "Flagged for review: the claim is 2.66x the procedure norm."}
+    llm = _InvLLM([bad, bad])
+    steps, st, interrupted = _run_graph(llm, "inv-mismatch-fallback")
+    assert llm.calls == 2 and steps["investigate"]["status"] == "fallback" and interrupted
+    assert "571,500" in st["verdict"]["summary"] or "bill" in st["verdict"]["summary"].lower()
+
+
+def test_graph_the_mock_verdict_passes_its_own_checks_without_fallback(client):
+    steps, _st, _ = _run_graph(MockLLM(), "inv-mock-ok")
+    assert steps["investigate"]["status"] == "ok"
+
+
+def test_rejected_text_is_kept_in_the_call_log(client):
+    llm = _InvLLM([BAD_VERDICT, GOOD_VERDICT])
+    _run_graph(llm, "inv-text-log")
+    first, second = [c for c in llm.call_log if c["task"] == "investigate"]
+    assert not first["ok"] and "fraudulent billing" in first["text"] and first["error"]
+    assert second["ok"] and "text" not in second

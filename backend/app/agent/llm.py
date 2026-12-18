@@ -111,6 +111,7 @@ class BaseLLM:
                 "images": len(images or []),
                 "image_bytes": sum(len(b) for _, b in images or []),
             }
+            raw = obj = None
             try:
                 raw, usage = self._structured(task, schema, system, prompt, context or {}, images)
                 obj = raw if isinstance(raw, schema) else schema.model_validate(raw)
@@ -118,6 +119,9 @@ class BaseLLM:
                     validate(obj)
             except ValueError as e:  # pydantic.ValidationError (and a parser's complaint) are ValueErrors
                 err = str(e).replace("\n", " ")[:300]
+                rec["text"] = str(obj.model_dump() if isinstance(obj, BaseModel) else raw)[
+                    :3000
+                ]  # for the audit
                 self._record(rec, t0, ok=False, error=err)
                 log.warning("llm task=%s attempt=%d invalid: %s", task, attempt, err)
                 continue
@@ -246,6 +250,7 @@ class MockLLM(BaseLLM):
             summary=(
                 f"{risk.capitalize()} risk (hybrid score {ctx.get('hybrid_score')}, band {band}). "
                 + " ".join(r.rstrip(".") + "." for r in reasons[:3])
+                + (" Document check: " + "; ".join(ctx["doc_lines"]) + "." if ctx.get("doc_lines") else "")
                 + f" Recommended action: {action.replace('_', ' ')}."
             ),
         )

@@ -40,7 +40,14 @@ _ML_JUDGE = re.compile(
     rf"|\b(?:ML|machine[- ]learning)\b{_GAP},\s*(?:which|that)\s+(?:is|are|seems?|looks?)\s+(?:\w+\s+)?{_LEVEL}\b",
     re.IGNORECASE,
 )
-_ML_JUDGE_BEFORE = re.compile(rf"\b{_LEVEL}\s+(?:\w+\s+)?(?:ML|machine[- ]learning)\b", re.IGNORECASE)
+# "high ML score": the level word sits right in front of "ML" ("low confidence ML ..." is about something else).
+_ML_JUDGE_BEFORE = re.compile(
+    rf"\b{_LEVEL}\s+(?:(?:very|fairly|quite|relatively|overall)\s+)?(?:ML|machine[- ]learning)\b",
+    re.IGNORECASE,
+)
+# A judgement counts only when it is in the same clause as "ML": "policy_number is low confidence and the ML
+# ranking score is 0.151" is two statements.
+_ML_CLAUSE = re.compile(r"[;!?\n]|\.(?!\d)|\b(?:and|but|while|whereas|although)\b", re.IGNORECASE)
 _MISMATCH_WORDS = re.compile(
     r"mismatch|discrepan|differ|inconsisten|conflict|does(?:n't| not) match", re.IGNORECASE
 )
@@ -63,6 +70,17 @@ def dedupe_reasons(reasons: list[str]) -> list[str]:
             seen.add(key)
             out.append(r)
     return out
+
+
+def dedupe_sentences(text: str) -> str:
+    """Drop a sentence that repeats an earlier one (ignoring case, spacing and the final full stop)."""
+    seen, out = set(), []
+    for sent in re.split(r"(?<=[.!?])\s+", text.strip()):
+        key = re.sub(r"\s+", " ", sent.strip().rstrip(".!?")).casefold()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(sent)
+    return " ".join(out)
 
 
 def round_long_floats(text: str, places: int = 2) -> str:
@@ -154,7 +172,14 @@ def _check_common(text: str, ctx: dict, what: str) -> None:
             pre + "the ML score is a ranking score, not a probability of fraud: describe it neutrally, "
             "for example 'the ML score is 0.15'"
         )
-    if m := (_ML_JUDGE.search(text) or _ML_JUDGE_BEFORE.search(text)):
+    if m := next(
+        (
+            m
+            for clause in _ML_CLAUSE.split(text)
+            if (m := _ML_JUDGE.search(clause) or _ML_JUDGE_BEFORE.search(clause))
+        ),
+        None,
+    ):
         raise ValueError(
             pre
             + f"do not call the ML score high or low ('{m.group()}'): it only ranks claims; state its value"
@@ -180,12 +205,19 @@ def _check_common(text: str, ctx: dict, what: str) -> None:
 
 def check_narrative(n: ReportNarrative, ctx: dict) -> None:
     """The report summary. Raise ValueError (the LLM layer then asks again once) if it is not safe to print."""
+    n.summary = dedupe_sentences(n.summary)  # a repeated sentence is shown once
     text = n.summary
     if _FORMAT.search(text):
         raise ValueError("write plain prose: no code fences, headings or lists")
     if m := _DECISION.search(text):
         raise ValueError(f"do not mention '{m.group()}': the decision section is written separately")
     _check_common(text, ctx, "")
+    _check_mismatches_named(text, ctx, "")
+
+
+def _check_mismatches_named(text: str, ctx: dict, what: str) -> None:
+    """Every document mismatch is named, or both its figures are given."""
+    pre = f"{what}: " if what else ""
     nums = _numbers(text)
     low = text.lower()
     for mm in ctx.get("doc_mismatches", []):
@@ -194,14 +226,36 @@ def check_narrative(n: ReportNarrative, ctx: dict) -> None:
         if not (named or both):
             hint = " and ".join(f"{x:,.0f}" for x in mm["figures"]) if mm["figures"] else ""
             raise ValueError(
-                f"name the mismatched field '{mm['field']}'"
+                pre
+                + f"name the mismatched field '{mm['field']}'"
                 + (f" or give both figures ({hint})" if hint else "")
                 + ": a document word alone is not enough"
             )
 
 
+_RANK = {"low": 0, "medium": 1, "high": 2}
+_RISK_WORD = re.compile(r"\b(low|medium|moderate|high)[- ]risk\b(?!\s+band)", re.IGNORECASE)
+
+
 def check_verdict(v: Verdict, ctx: dict) -> None:
-    """The investigator verdict: its summary and every reason. Evidence ids are checked separately and unchanged."""
+    """The investigator verdict: its summary and every reason. Evidence ids are checked separately and unchanged.
+    Also: the risk level in the text agrees with the structured risk, the structured risk is not below the claim's
+    band, a repeated sentence is dropped, and the summary names every document mismatch."""
+    band = str(ctx.get("risk_band") or "").lower()
+    if band in _RANK and _RANK[v.risk] < _RANK[band]:
+        raise ValueError(
+            f"the claim is in the {band.capitalize()} band, so the risk cannot be {v.risk}: "
+            f"set risk to {band} or higher"
+        )
+    v.summary = dedupe_sentences(v.summary)
+    for where, text in [("summary", v.summary), *[(f"reason {i}", r) for i, r in enumerate(v.reasons, 1)]]:
+        for m in _RISK_WORD.finditer(text):
+            said = "medium" if m.group(1).lower() == "moderate" else m.group(1).lower()
+            if said != v.risk:
+                raise ValueError(
+                    f"{where}: the text says '{m.group()}' but the risk field is {v.risk}: make them agree"
+                )
     _check_common(v.summary, ctx, "summary")
+    _check_mismatches_named(v.summary, ctx, "summary")
     for i, r in enumerate(v.reasons, 1):
         _check_common(r, ctx, f"reason {i}")

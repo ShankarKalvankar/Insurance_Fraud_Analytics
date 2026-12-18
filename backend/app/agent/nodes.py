@@ -498,9 +498,13 @@ class Nodes:
             "doc_issues": bool(df.get("mismatches") or df.get("uncertain")),
             "no_docs": bool(df.get("skipped")),
         }
-        _, unc = doc_fact_lists(df)
+        mism, unc = doc_fact_lists(df)
+        ctx["doc_lines"] = [m.get("note") or f"{m['field_name']} mismatch" for m in df.get("mismatches", [])]
         vctx = {  # what the verdict's wording is checked against
             "claim_id": state["claim_id"],
+            "risk_band": state.get("risk_band"),
+            "doc_mismatches": mism,
+            "doc_lines": ctx["doc_lines"],
             "claim_summary": _claim_summary(state),
             "hybrid_score": state.get("hybrid_score"),
             "rule_score": state.get("rule_score"),
