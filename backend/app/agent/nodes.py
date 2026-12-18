@@ -4,6 +4,7 @@ score -> (route: cleared?) -> enrich -> doc_check -> investigate -> approve (hum
 """
 
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -83,6 +84,27 @@ def evidence_catalog(state: AgentState) -> dict[str, str]:
             f"{df['summary']['documents']} document(s) uploaded but not checked (mock provider)"
         )
     return cat
+
+
+_ID_TAIL = re.compile(r"(?::\s+|\s+)\S")
+
+
+def normalize_evidence(evidence: list[str], catalog: dict[str, str]) -> list[str]:
+    """Accept an entry that is a catalogue id followed by pasted text ("score:hybrid: Hybrid score 97.55") as that
+    id. Exact prefix matching only, taking the longest known id the entry starts with (ids contain colons), and the
+    id must be followed by whitespace or a colon and whitespace, then some text. So "score:hybrid:fake" (no
+    space), "score:hyb" (only a prefix of an id) and any invented id are left as they are and then fail
+    `check_evidence`. No fuzzy matching."""
+    out: list[str] = []
+    for e in evidence:
+        e = e.strip()
+        if e not in catalog:
+            known = [k for k in catalog if e.startswith(k) and _ID_TAIL.match(e, len(k))]
+            if known:
+                e = max(known, key=len)
+        if e not in out:
+            out.append(e)
+    return out
 
 
 def check_evidence(v: Verdict | VerdictText, catalog: dict[str, str]) -> None:
@@ -515,19 +537,28 @@ class Nodes:
             "doc_uncertain": unc,
         }
         listing = "\n".join(
-            f"- {i}: {P.wrap_untrusted(t) if i.startswith('doc:') else t}" for i, t in cat.items()
+            f"[{i}] {P.wrap_untrusted(t) if i.startswith('doc:') else t}" for i, t in cat.items()
         )
-        base = MockLLM._investigate(ctx)  # risk, confidence and action: from code, never from the model
+        try:
+            base = MockLLM._investigate(ctx)  # risk, confidence and action: from code, never from the model
+        except Exception as e:  # noqa: BLE001 the one case with no verdict: even the deterministic one failed
+            return {
+                "verdict": None,
+                "trace": [
+                    step_record("investigate", t0, "failed", f"Could not build a verdict: {str(e)[:400]}")
+                ],
+            }
         user = self._prep(
             f"Claim {state['claim_id']}. Band {state.get('risk_band')}, hybrid {state.get('hybrid_score')}, "
             f"rules {state.get('rule_score')}.\n"
-            f"Evidence catalogue (cite ids only from this list):\n{listing}\n"
+            f"Evidence catalogue, one entry per line as [id] text (cite ids only from this list):\n{listing}\n"
             + "".join(f"Calculated by code, copy as written: {d}\n" for d in derived_facts(mism))
             + "\n"
             f"The risk level ({base.risk}) and the recommended action ({base.recommended_action.replace('_', ' ')}) "
             "are decided by code from the band, rules and document findings: do not set or change them, and "
-            f"do not write any other risk level in your text. Return: reasons (a list), evidence (ids) and a short "
-            "summary. "
+            f"do not write any other risk level in your text. Return: reasons (a list), evidence (a list of ids) and a short "
+            "summary. In evidence write only what is inside the brackets, for example score:hybrid, never the text "
+            "after it. "
             "Do not cite anything outside the catalogue. "
             f"Wording rules: {COPY_ONLY} Copy facts from the list above; do not evaluate or describe any score as high or low; use "
             "only numbers that appear above, rounded to at most 2 decimals; write no currency symbol; when you "
@@ -541,7 +572,14 @@ class Nodes:
         def _validate(t: VerdictText) -> None:
             seen.clear()
             t.reasons = dedupe_reasons(t.reasons)  # the same reason twice is shown once
-            check_evidence(t, cat)  # unchanged: ids must be in the catalogue
+            t.evidence = normalize_evidence(
+                t.evidence, cat
+            )  # "id: pasted text" -> "id"; nothing else is changed
+            try:
+                check_evidence(t, cat)  # unchanged: every id must be in the catalogue
+            except ValueError as e:
+                seen["reason"] = str(e)
+                raise
             # the model's text is checked as part of the verdict the code decided (so "low risk" for a High
             # claim contradicts it), with every wording, number, repetition and document-mismatch check
             cand = base.model_copy(
@@ -550,7 +588,7 @@ class Nodes:
             try:
                 check_verdict(cand, vctx)
             except ValueError as e:
-                seen["wording"] = str(e)
+                seen["reason"] = str(e)
                 raise
             t.summary = cand.summary  # a repeated sentence has been dropped
 
@@ -559,21 +597,19 @@ class Nodes:
                 "investigate", VerdictText, P.SYSTEM_BASE, user, context=ctx, validate=_validate
             )
         except Exception as e:  # noqa: BLE001 - any failure here is reported, never raised
-            if seen.get("wording") and not isinstance(e, LLMProviderError):
-                # The model's wording failed the check twice: use the deterministic verdict the mock builds from
-                # the same data. The approval floor still applies, so a person decides a High-band claim.
-                msg = (
-                    f"Fallback: model wording rejected twice ({seen['wording']}); risk and action from code, "
-                    "text from the deterministic summary"
-                )
-                return {
-                    "verdict": base.model_dump(),
-                    "trace": [step_record("investigate", t0, "fallback", msg)],
-                }
-            return {
-                "verdict": None,
-                "trace": [step_record("investigate", t0, "failed", f"No valid verdict: {str(e)[:400]}")],
-            }
+            # Whatever went wrong with the model (wording or evidence rejected twice, bad JSON, the provider down),
+            # a person still gets the deterministic verdict built from the same data: risk and action from code, text
+            # from the data. The step says why. The approval floor still applies.
+            full = str(e)
+            if not isinstance(e, LLMProviderError) and seen.get("reason") and seen["reason"][:80] in full:
+                full = seen[
+                    "reason"
+                ]  # the whole rejection reason, not the 300 characters sent back to the model
+            what = (
+                "the model call failed" if isinstance(e, LLMProviderError) else "model output rejected twice"
+            )
+            msg = f"Fallback: {what} ({full[:1500]}); risk and action from code, text from the deterministic summary"
+            return {"verdict": base.model_dump(), "trace": [step_record("investigate", t0, "fallback", msg)]}
         v = base.model_copy(update={"reasons": t.reasons, "evidence": t.evidence, "summary": t.summary})
         msg = (
             f"Risk {v.risk} ({v.confidence:.2f}) and action {v.recommended_action}: set by code; "

@@ -159,6 +159,18 @@ def seconds(step: dict) -> float:
     ).total_seconds()
 
 
+def outcome(task: str, tries: list[dict], step_status: str | None) -> str:
+    """One line for how the model's text fared: accepted (which attempt), fell back, or failed with no verdict."""
+    ok = [c for c in tries if c["ok"]]
+    if ok:
+        n = ok[0]["attempt"]
+        return f"ACCEPTED on attempt {n} ({'first try' if n == 1 else 'after the retry'})"
+    if task == "investigate":
+        # the step status says what happened: a model failure must never leave a person with "no verdict"
+        return "FAILED: no verdict" if step_status == "failed" else "FELL BACK to the deterministic verdict"
+    return "FAILED twice: the report is the template alone"
+
+
 def show(run: dict, out_dir: Path) -> None:
     print(f"\n=== {run['label']} run ({run['provider']}) ===")
     for s in run["steps"]:
@@ -167,19 +179,15 @@ def show(run: dict, out_dir: Path) -> None:
         print(f"  {s['node']:<12}{s['status']:<9}{t}  tokens={s.get('tokens')}  {s['summary']}")
         if used:
             print(f"  {'':<12}{'':<9}{'':<7}  uses: {used}")
-    for task, label, fell_back in (
-        ("investigate", "verdict", "FELL BACK to the deterministic verdict"),
-        ("report_summary", "report summary", "FAILED twice: the report is the template alone"),
+    status = {st["node"]: st["status"] for st in run["steps"]}
+    for task, node, label in (
+        ("investigate", "investigate", "verdict"),
+        ("report_summary", "report", "report summary"),
     ):
         tries = [c for c in getattr(run["llm"], "call_log", []) if c["task"] == task]
         if not tries:
             continue
-        ok = [c for c in tries if c["ok"]]
-        how = (
-            "passed the wording check on the FIRST try"
-            if ok and ok[0]["attempt"] == 1
-            else "passed the wording check AFTER THE RETRY" if ok else fell_back
-        )
+        how = outcome(task, tries, status.get(node))
         print(f"  {label}: {how}")
         for c in tries:
             print(

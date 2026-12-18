@@ -38,7 +38,7 @@ The agent graph: `score -> (cleared? stop) -> enrich -> doc_check -> investigate
 ```
 backend/app/{ml,agent,routers,services}   scoring, agent, API
 backend/scripts                           ingest, train, score, metrics, checks (repro, bench, gap analysis, real-LLM check)
-backend/tests                             251 tests (pytest)
+backend/tests                             266 tests (pytest)
 frontend/src                              pages, components, 61 tests (vitest)
 Data/ (input, never written)   var/ (generated, git-ignored)   .env (secrets, git-ignored)
 ```

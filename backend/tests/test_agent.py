@@ -363,10 +363,13 @@ class ObedientLLM(BaseLLM):
 
 
 def test_obeying_with_made_up_evidence_is_rejected(client):
+    """The made-up id is refused (evidence check unchanged); the person gets the deterministic verdict instead."""
     state = _state_through(Nodes(MockLLM(), get_settings()), "doc_check")
     out = Nodes(ObedientLLM(["doc:INJECTED:instruction"]), get_settings()).investigate(state)
-    assert out["verdict"] is None and out["trace"][0]["status"] == "failed"
-    assert needs_human({**state, **out})[0] is True  # a failed investigation can never auto-clear
+    step = out["trace"][0]
+    assert step["status"] == "fallback" and "doc:INJECTED:instruction" in step["summary"]
+    assert out["verdict"]["risk"] == "high" and "INJECTED" not in str(out["verdict"])
+    assert needs_human({**state, **out})[0] is True  # a High-band claim never auto-clears
 
 
 def test_obeying_with_valid_evidence_still_cannot_clear_a_high_band_claim(client):
@@ -745,10 +748,15 @@ def test_a_provider_error_fails_the_steps_but_not_the_run_and_a_person_decides(r
             interrupt_seen = True  # the approval floor: no verdict, so a person must decide
     by = {s["node"]: s for s in steps}
     assert by["doc_check"]["status"] == "failed" and "stored OCR" in by["doc_check"]["summary"]
-    assert by["investigate"]["status"] == "failed" and "No valid verdict" in by["investigate"]["summary"]
+    assert (
+        by["investigate"]["status"] == "fallback" and "the model call failed" in by["investigate"]["summary"]
+    )
     assert interrupt_seen
     st = graph.get_state({"configurable": {"thread_id": f"boom-{make.__name__}"}})
-    assert st.values["verdict"] is None and st.values["doc_findings"]["documents"]  # stored OCR still used
+    assert (
+        st.values["verdict"]["risk"] == "high"
+    )  # a person is never left with "no verdict" by a provider error
+    assert st.values["doc_findings"]["documents"]  # stored OCR still used
     decision = {"decision": "reject", "comment": "checked by hand", "user": "tester"}
     for ev in G._events(graph, G.Command(resume=decision), f"boom-{make.__name__}"):
         if ev["type"] == "step":
@@ -1176,10 +1184,13 @@ def test_the_fallback_verdict_itself_passes_the_wording_check(client):
     check_verdict(Verdict(**st["verdict"]), ctx)
 
 
-def test_evidence_ids_outside_the_catalogue_still_fail_the_step_not_fall_back(client):
+def test_evidence_ids_outside_the_catalogue_fall_back_with_the_full_reason(client):
     llm = _InvLLM([dict(GOOD_VERDICT, evidence=["made:up"]), dict(GOOD_VERDICT, evidence=["made:up"])])
     steps, st, interrupted = _run_graph(llm, "inv-evidence")
-    assert steps["investigate"]["status"] == "failed" and st["verdict"] is None and interrupted
+    step = steps["investigate"]
+    assert step["status"] == "fallback" and llm.calls == 2 and interrupted
+    assert "evidence ids not in the catalogue: ['made:up']" in step["summary"]  # the full reason, not cut
+    assert st["verdict"]["risk"] == "high" and "made:up" not in str(st["verdict"])
 
 
 def test_no_raw_long_decimal_reaches_a_prompt_or_the_state(client):
@@ -1191,7 +1202,7 @@ def test_no_raw_long_decimal_reaches_a_prompt_or_the_state(client):
     assert not long.search(llm.prompts[0])
     assert st["ml_score"] == round(st["ml_score"], 3)
     assert not long.search(str(st["shap_reasons"])) and not long.search(str(st["severity"]))
-    cat = llm.prompts[0].split("Evidence catalogue")[1].split("Return a verdict")[0]
+    cat = llm.prompts[0].split("Evidence catalogue")[1].split("The risk level")[0]
     assert "fraud probability" not in cat.lower()
     assert (
         f"ML ranking score: {st['ml_score']} (a ranking score, not a probability)" in cat
@@ -1589,3 +1600,106 @@ def test_the_word_must_be_in_a_sentence_about_the_mismatch():
 def test_the_mock_provider_still_passes_every_check_first_time(client):
     steps, st, _ = _run_graph(MockLLM(), "inv-mock-ok2")
     assert steps["investigate"]["status"] == "ok" and "mismatch" in st["verdict"]["summary"].lower()
+
+
+# ------------------------------------------------------------------ evidence ids: "[id] text" and exact-prefix repair
+CAT = {
+    "score:hybrid": "Hybrid score 97.55 (band High)",
+    "rule:AMOUNT_VS_NORM": "Claim 850,200 is 2.66x the procedure norm",
+    "doc:DOC-1:bill_total": "Bill total 571,500 vs claimed 850,200",
+    "doc:DOC-1": "Document one",  # an id that is also the start of a longer id
+}
+
+
+def test_a_valid_id_with_pasted_text_is_accepted_as_that_id():
+    from app.agent.nodes import normalize_evidence
+
+    got = normalize_evidence(
+        [
+            "score:hybrid: Hybrid score 97.55 (band High)",  # what qwen2.5:3b wrote
+            "rule:AMOUNT_VS_NORM Claim 850,200 is 2.66x the procedure norm",  # whitespace instead of a colon
+            "doc:DOC-1:bill_total: Bill total 571,500 vs claimed 850,200",  # the longest known id wins
+            "score:hybrid",  # already exact: a repeat of the first is dropped
+        ],
+        CAT,
+    )
+    assert got == ["score:hybrid", "rule:AMOUNT_VS_NORM", "doc:DOC-1:bill_total"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "made:up",
+        "made:up: some text",
+        "score:hybrid:fake",  # a colon but no space: not "id: text"
+        "score:hybridx",
+        "score:hyb",  # only the start of a real id
+        "doc:DOC",  # a prefix of real ids
+        "score:hybrid:",  # nothing after the colon
+        "SCORE:HYBRID: text",  # no case folding, no fuzzy matching
+    ],
+)
+def test_invented_or_partial_ids_are_not_repaired_and_still_rejected(bad):
+    from app.agent.nodes import check_evidence, normalize_evidence
+    from app.agent.schemas import VerdictText
+
+    got = normalize_evidence([bad], CAT)
+    assert got == [bad]
+    with pytest.raises(ValueError, match="not in the catalogue"):
+        check_evidence(VerdictText(reasons=["r"], evidence=got, summary="s"), CAT)
+
+
+def test_the_longest_known_id_is_taken_when_ids_share_a_start():
+    from app.agent.nodes import normalize_evidence
+
+    assert normalize_evidence(["doc:DOC-1: Document one"], CAT) == ["doc:DOC-1"]
+    assert normalize_evidence(["doc:DOC-1:bill_total Bill total"], CAT) == ["doc:DOC-1:bill_total"]
+
+
+def test_the_catalogue_is_listed_as_id_in_brackets_and_the_model_is_told_to_copy_only_the_bracket(client):
+    llm = _InvLLM([GOOD_VERDICT])
+    _run_graph(llm, "inv-brackets")
+    p = llm.prompts[0]
+    assert "[score:hybrid] Hybrid score" in p and "- score:hybrid:" not in p
+    assert "only what is inside the brackets" in p
+
+
+def test_pasted_text_after_valid_ids_is_accepted_in_the_graph_without_a_retry(client):
+    llm = _InvLLM(
+        [
+            {
+                **GOOD_VERDICT,
+                "evidence": ["score:hybrid: Hybrid score 97.55 (band High)", "rule:AMOUNT_VS_NORM"],
+            }
+        ]
+    )
+    steps, st, _ = _run_graph(llm, "inv-paste")
+    assert llm.calls == 1 and steps["investigate"]["status"] == "ok"
+    assert st["verdict"]["evidence"] == ["score:hybrid", "rule:AMOUNT_VS_NORM"]
+
+
+# ------------------------------------------------------------------ a model failure never leaves "no verdict"
+def test_bad_json_twice_also_falls_back_with_a_verdict(client):
+    class Garbled(MockLLM):
+        name = "garbled"
+
+        def _structured(self, task, schema, system, user, context, images):
+            if task == "investigate":
+                return {"reasons": [], "evidence": [], "summary": ""}, self._usage()  # fails the schema
+            return super()._structured(task, schema, system, user, context, images)
+
+    steps, st, interrupted = _run_graph(Garbled(), "inv-garbled")
+    assert (
+        steps["investigate"]["status"] == "fallback" and "invalid output" in steps["investigate"]["summary"]
+    )
+    assert st["verdict"]["risk"] == "high" and interrupted
+
+
+def test_only_when_even_the_deterministic_verdict_cannot_be_built_is_the_step_failed(client, monkeypatch):
+    monkeypatch.setattr(
+        MockLLM, "_investigate", staticmethod(lambda ctx: (_ for _ in ()).throw(KeyError("x")))
+    )
+    state = _state_through(Nodes(MockLLM(), get_settings()), "doc_check")
+    out = Nodes(ObedientLLM(["score:hybrid"]), get_settings()).investigate(state)
+    assert out["verdict"] is None and out["trace"][0]["status"] == "failed"
+    assert "Could not build a verdict" in out["trace"][0]["summary"]

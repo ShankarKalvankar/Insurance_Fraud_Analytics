@@ -118,11 +118,12 @@ class BaseLLM:
                 if validate:
                     validate(obj)
             except ValueError as e:  # pydantic.ValidationError (and a parser's complaint) are ValueErrors
-                err = str(e).replace("\n", " ")[:300]
+                full = str(e).replace("\n", " ")
+                err = full[:300]  # what the model is told
                 rec["text"] = str(obj.model_dump() if isinstance(obj, BaseModel) else raw)[
                     :3000
                 ]  # for the audit
-                self._record(rec, t0, ok=False, error=err)
+                self._record(rec, t0, ok=False, error=full[:2000])  # the log keeps the whole reason
                 log.warning("llm task=%s attempt=%d invalid: %s", task, attempt, err)
                 continue
             except Exception as e:
