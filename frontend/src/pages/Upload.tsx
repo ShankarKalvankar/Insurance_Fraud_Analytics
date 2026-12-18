@@ -151,7 +151,35 @@ function SingleForm({ schema, onDone }: { schema: UploadSchema; onDone: (id: str
   )
 }
 
-function History({ selected, onSelect }: { selected: string | null; onSelect: (id: string) => void }) {
+function DeleteCell({ u, onDeleted }: { u: UploadInfo; onDeleted: (id: string) => void }) {
+  const toast = useToast()
+  const [ask, setAsk] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const what = u.kind === 'single' ? 'this single claim' : u.file_name
+  async function remove() {
+    setBusy(true)
+    try {
+      await api(`/uploads/${u.upload_id}`, { method: 'DELETE' })
+      toast('ok', 'Upload deleted.')
+      onDeleted(u.upload_id)
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : 'Could not delete the upload')
+      setAsk(false)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const btn = 'rounded border px-2 py-0.5 text-xs'
+  if (!ask) return <button onClick={() => setAsk(true)} aria-label={`Delete ${what}`} className={`${btn} border-slate-300 text-red-700 hover:bg-red-50`}>Delete</button>
+  return (
+    <span role="group" aria-label={`Confirm delete ${what}`} className="inline-flex gap-1">
+      <button onClick={remove} disabled={busy} className={`${btn} border-red-600 bg-red-600 text-white disabled:opacity-50`}>{busy ? 'Deleting…' : 'Confirm'}</button>
+      <button onClick={() => setAsk(false)} disabled={busy} className={`${btn} border-slate-300`}>Cancel</button>
+    </span>
+  )
+}
+
+function History({ selected, onSelect, onDeleted }: { selected: string | null; onSelect: (id: string) => void; onDeleted: (id: string) => void }) {
   const q = useQuery({ queryKey: ['uploads', 'list'], queryFn: () => api<{ items: UploadInfo[]; total: number }>('/uploads?page_size=25'), refetchInterval: 5000 })
   if (q.isPending) return <Spinner rows={3} text="Loading upload history…" />
   if (q.isError) return <ErrorBox error={q.error} retry={() => q.refetch()} />
@@ -160,7 +188,7 @@ function History({ selected, onSelect }: { selected: string | null; onSelect: (i
     <div className="overflow-x-auto rounded border border-slate-200">
       <table className="w-full text-sm">
         <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-          <tr><th className="px-3 py-2">When</th><th>Source</th><th>Stage</th><th className="text-right">Accepted</th><th className="text-right">Rejected</th><th className="text-right">▲ High</th><th className="text-right">◆ Medium</th><th className="text-right">● Low</th><th className="pr-3 text-right">Limited</th></tr>
+          <tr><th className="px-3 py-2">When</th><th>Source</th><th>Stage</th><th className="text-right">Accepted</th><th className="text-right">Rejected</th><th className="text-right">▲ High</th><th className="text-right">◆ Medium</th><th className="text-right">● Low</th><th className="text-right">Limited</th><th className="pr-3 text-right">Delete</th></tr>
         </thead>
         <tbody>
           {q.data.items.map((u) => (
@@ -173,7 +201,8 @@ function History({ selected, onSelect }: { selected: string | null; onSelect: (i
               <td className="text-right tabular-nums">{u.high}</td>
               <td className="text-right tabular-nums">{u.medium}</td>
               <td className="text-right tabular-nums">{u.low}</td>
-              <td className="pr-3 text-right tabular-nums">{u.limited_data}</td>
+              <td className="text-right tabular-nums">{u.limited_data}</td>
+              <td className="pr-3 text-right whitespace-nowrap"><DeleteCell u={u} onDeleted={onDeleted} /></td>
             </tr>
           ))}
         </tbody>
@@ -195,6 +224,10 @@ export default function Upload() {
     void qc.invalidateQueries({ queryKey: ['uploads'] })
     toast('ok', 'Uploaded. Validating and scoring…')
     if (claimId) setPanel(claimId)
+  }
+  const deleted = (id: string) => {
+    if (selected === id) { setSelected(null); setPanel(null) }
+    void qc.invalidateQueries({ queryKey: ['uploads'] })
   }
   const tab = (m: Mode) => `-mb-px border-b-2 px-4 py-2 text-sm ${mode === m ? 'border-slate-900 font-medium' : 'border-transparent text-slate-600 hover:text-slate-900'}`
 
@@ -218,7 +251,7 @@ export default function Upload() {
 
       {selected && <UploadResults key={selected} uploadId={selected} onOpen={setPanel} selected={panel} />}
 
-      <Card title="Upload history"><History selected={selected} onSelect={setSelected} /></Card>
+      <Card title="Upload history"><History selected={selected} onSelect={setSelected} onDeleted={deleted} /></Card>
       {panel && <ClaimPanel claimId={panel} onClose={() => setPanel(null)} />}
     </div>
   )

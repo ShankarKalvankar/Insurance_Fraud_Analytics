@@ -37,7 +37,7 @@ from ..config import get_settings
 from ..db import duck, sqlite_session
 from ..ml import features as F
 from ..ml.scoring import Scorer
-from ..models_sql import AgentRun, Decision, Upload, UploadedClaim, UploadedDocument, now
+from ..models_sql import AgentRun, Decision, RunStep, Upload, UploadedClaim, UploadedDocument, now
 from . import claims_service as cs
 from . import docs_service as ds
 from . import upload_validation as V
@@ -704,6 +704,53 @@ def uploaded_frame() -> pd.DataFrame:
             "treating_doctor": pd.Series([c.data.get("treating_doctor") for c in cs_], dtype="object"),
         }
     )
+
+
+def delete_upload(session, user: str, upload_id: str) -> dict:
+    """Delete an upload with its claims, documents (rows and files) and agent runs.
+
+    Refused (LookupError / ValueError) when it is still being scored, when an investigation is running, or when a person
+    has already recorded a decision on one of its claims: decisions are kept as the audit trail. Warehouse data is
+    never touched. The audit log keeps a row saying who deleted what.
+    """
+    up = session.get(Upload, upload_id)
+    if not up:
+        raise LookupError("Upload not found")
+    claim_ids = list(
+        session.scalars(select(UploadedClaim.claim_id).where(UploadedClaim.upload_id == upload_id))
+    )
+    if up.status == "validated" and up.rows_accepted:
+        raise ValueError("This upload is still being scored. Try again in a moment.")
+    if claim_ids:
+        if session.scalar(select(func.count()).select_from(Decision).where(Decision.claim_id.in_(claim_ids))):
+            raise ValueError(
+                "A decision is already recorded on a claim in this upload, so it is kept for the audit trail."
+            )
+        if session.scalar(
+            select(func.count())
+            .select_from(AgentRun)
+            .where(AgentRun.claim_id.in_(claim_ids), AgentRun.status == "running")
+        ):
+            raise ValueError(
+                "An investigation is running on a claim in this upload. Try again when it finishes."
+            )
+        run_ids = list(session.scalars(select(AgentRun.run_id).where(AgentRun.claim_id.in_(claim_ids))))
+        if run_ids:
+            session.execute(RunStep.__table__.delete().where(RunStep.run_id.in_(run_ids)))
+            session.execute(AgentRun.__table__.delete().where(AgentRun.run_id.in_(run_ids)))
+    n_docs = session.execute(
+        UploadedDocument.__table__.delete().where(UploadedDocument.upload_id == upload_id)
+    ).rowcount
+    session.execute(UploadedClaim.__table__.delete().where(UploadedClaim.upload_id == upload_id))
+    info = {"kind": up.kind, "file": up.file_name, "claims": len(claim_ids), "documents": n_docs}
+    session.delete(up)
+    session.commit()
+    root = upload_root().resolve()
+    folder = (root / upload_id).resolve()
+    if folder.is_relative_to(root) and folder != root and folder.is_dir():
+        shutil.rmtree(folder, ignore_errors=True)
+    audit(session, user, "upload.delete", "upload", upload_id, None, before=info)
+    return {"upload_id": upload_id, **info}
 
 
 def get_documents(claim_id: str) -> list[UploadedDocument]:

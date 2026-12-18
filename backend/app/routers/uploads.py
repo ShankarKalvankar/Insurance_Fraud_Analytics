@@ -185,6 +185,17 @@ def upload_claims(
     }
 
 
+@router.delete("/{upload_id}")
+def delete_upload(upload_id: str, session=Depends(get_session), user=Depends(current_user)):
+    """Remove an upload and everything stored for it (claims, documents, files, agent runs). Decisions block it."""
+    try:
+        return US.delete_upload(session, user, upload_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+
+
 @router.get("/{upload_id}/export")
 def export(upload_id: str, session=Depends(get_session)):
     """Results as CSV. Text cells that start with = + - @ are neutralised so a spreadsheet cannot run them."""

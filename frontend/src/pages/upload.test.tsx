@@ -233,3 +233,39 @@ describe('Upload page: history', () => {
     expect(await screen.findByText('No uploads yet.')).toBeInTheDocument()
   })
 })
+
+
+describe('Upload page: delete', () => {
+  const list = (items: unknown[]) => ['GET', /\/api\/uploads\?page_size/, () => ({ items, total: items.length })] as Parameters<typeof mockFetch>[0][number]
+
+  it('asks for confirmation, then deletes and refreshes the history', async () => {
+    let items: unknown[] = [upload()]
+    const calls = mockFetch([
+      ['GET', /\/api\/uploads\/schema/, () => schema],
+      ['GET', /\/api\/uploads\?page_size/, () => ({ items, total: items.length })],
+      ['DELETE', /\/api\/uploads\/UPL-A$/, () => { items = []; return { upload_id: 'UPL-A', claims: 7, documents: 0 } }],
+    ])
+    renderApp(<Upload />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete claims.csv' }))
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false) // nothing is sent before the confirmation
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/uploads/UPL-A')).toBe(true))
+    expect(await screen.findByText('No uploads yet.')).toBeInTheDocument()
+  })
+
+  it('Cancel sends nothing, and a refusal from the server is shown and the row stays', async () => {
+    const calls = mockFetch([
+      ['GET', /\/api\/uploads\/schema/, () => schema],
+      list([upload()]),
+      ['DELETE', /\/api\/uploads\/UPL-A$/, () => jsonRes({ detail: 'A decision is already recorded on a claim in this upload, so it is kept for the audit trail.' }, 409)],
+    ])
+    renderApp(<Upload />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete claims.csv' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Delete claims.csv' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    expect(await screen.findByText(/kept for the audit trail/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete claims.csv' })).toBeInTheDocument()
+  })
+})

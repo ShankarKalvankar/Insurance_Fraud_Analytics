@@ -315,6 +315,7 @@ def test_every_upload_endpoint_needs_the_login():
             ("post", "/api/uploads/batch"),
             ("post", "/api/uploads/claims"),
             ("get", "/api/uploads/UPL-X"),
+            ("delete", "/api/uploads/UPL-X"),
             ("get", "/api/uploads/UPL-X/claims"),
             ("get", "/api/uploads/UPL-X/export"),
             ("get", "/api/uploads/documents/UDOC-X/file"),
@@ -1085,3 +1086,50 @@ def test_real_provider_with_doc_reader_stored_does_not_read_uploaded_files(clien
     docs = client.get("/api/claims/DOC-STORED/documents").json()
     assert docs["documents"][0]["check_status"] == "not_checked" and docs["not_checked"] is True
     assert "DOC_READER=stored" in docs["notice"]
+
+
+# ------------------------------------------------------------------------------------------------ delete an upload
+def test_delete_removes_the_upload_its_claims_documents_and_files_and_is_audited(client):
+    r = single(client, "DEL-1", [("documents", ("bill.pdf", pdf(), "application/pdf"))])
+    assert r.status_code == 202, r.text
+    uid = r.json()["upload_id"]
+    folder = US.upload_root() / uid
+    assert folder.is_dir()
+    doc_id = client.get("/api/claims/DEL-1/documents").json()["documents"][0]["document_id"]
+    run = client.post("/api/claims/DEL-1/investigate")
+    if run.status_code == 202:
+        wait_run(client, run.json()["run_id"], ("waiting_for_approval", "completed", "cleared", "failed"))
+    out = client.delete(f"/api/uploads/{uid}")
+    assert out.status_code == 200, out.text
+    assert out.json()["claims"] == 1 and out.json()["documents"] == 1
+    assert not folder.exists()
+    assert client.get(f"/api/uploads/{uid}").status_code == 404
+    assert client.get("/api/claims/DEL-1/documents").status_code == 404
+    assert client.get(f"/api/uploads/documents/{doc_id}/file").status_code == 404
+    assert uid not in {u["upload_id"] for u in client.get("/api/uploads?page_size=100").json()["items"]}
+    assert client.delete(f"/api/uploads/{uid}").status_code == 404
+    audit = client.get("/api/audit?page_size=100").json()["items"]
+    assert any(a["action"] == "upload.delete" and a["entity_id"] == uid for a in audit)
+
+
+def test_delete_is_refused_when_a_person_has_decided_on_a_claim(client):
+    r = single(client, "DEL-DECIDED", [], claim_amount="850200")
+    uid = r.json()["upload_id"]
+    run = client.post("/api/claims/DEL-DECIDED/investigate").json()
+    run = wait_run(client, run["run_id"], ("waiting_for_approval", "completed", "cleared", "failed"))
+    if run["status"] == "waiting_for_approval":
+        client.post(f"/api/runs/{run['run_id']}/decision", json={"decision": "reject", "comment": "test"})
+        wait_run(client, run["run_id"], ("completed", "failed"))
+    out = client.delete(f"/api/uploads/{uid}")
+    assert out.status_code == 409 and "decision" in out.json()["detail"]
+    assert client.get(f"/api/uploads/{uid}").status_code == 200  # still there
+
+
+def test_delete_leaves_other_uploads_and_the_warehouse_alone(client, con):
+    before = con.execute("select count(*) from silver.claims").fetchone()[0]
+    a = upload_csv(client, [{**GOOD, "claim_id": "DEL-A"}], name="a.csv")["upload_id"]
+    b = upload_csv(client, [{**GOOD, "claim_id": "DEL-B"}], name="b.csv")["upload_id"]
+    assert client.delete(f"/api/uploads/{a}").status_code == 200
+    assert client.get(f"/api/uploads/{b}").status_code == 200
+    assert client.get("/api/claims/DEL-B/documents").status_code == 200
+    assert con.execute("select count(*) from silver.claims").fetchone()[0] == before
