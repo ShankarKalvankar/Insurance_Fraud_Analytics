@@ -178,12 +178,19 @@ export default function ClaimPanel({ claimId, onClose }: { claimId: string; onCl
               {sum.data && (
                 <>
                   <p className="font-medium">{sum.data.headline}</p>
-                  <div>
-                    <h3 className="text-xs font-semibold uppercase text-slate-500">Why flagged</h3>
-                    {sum.data.why_flagged.length
-                      ? <ul className="ml-4 list-disc">{sum.data.why_flagged.map((t) => <li key={t}>{t}</li>)}</ul>
-                      : <p className="text-slate-600">No rule factor or model driver stands out.</p>}
-                  </div>
+                  {d.data.why_low?.length ? (
+                    <div>
+                      <h3 className="text-xs font-semibold uppercase text-slate-500">Why it is Low</h3>
+                      <ul className="ml-4 list-disc">{d.data.why_low.map((t) => <li key={t}>{t}</li>)}</ul>
+                    </div>
+                  ) : (
+                    <div>
+                      <h3 className="text-xs font-semibold uppercase text-slate-500">Why flagged</h3>
+                      {sum.data.why_flagged.length
+                        ? <ul className="ml-4 list-disc">{sum.data.why_flagged.map((t) => <li key={t}>{t}</li>)}</ul>
+                        : <p className="text-slate-600">No rule factor or model driver stands out.</p>}
+                    </div>
+                  )}
                   <div>
                     <h3 className="text-xs font-semibold uppercase text-slate-500">What to check next</h3>
                     <ul className="ml-4 list-disc">{sum.data.check_next.map((t) => <li key={t}>{t}</li>)}</ul>

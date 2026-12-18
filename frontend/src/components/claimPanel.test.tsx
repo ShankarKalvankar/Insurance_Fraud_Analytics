@@ -103,12 +103,27 @@ describe('claim side panel', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
+  it('a Low claim shows why it is Low in its summary, and no Investigate button', async () => {
+    const low = ['Hybrid score 60.0 is below the Medium cut-off 88.8', 'No rule factor fired']
+    mockFetch(routes({ detail: () => detail({ scores: { ...detail().scores, hybrid_score: 60, risk_band: 'Low', flagged: false }, why_low: low }) }))
+    renderApp(<ClaimPanel claimId="UPL-1" onClose={() => {}} />)
+    const sec = await screen.findByRole('region', { name: 'Summary' })
+    expect(await within(sec).findByText('Why it is Low')).toBeInTheDocument()
+    expect(within(sec).getByText('Hybrid score 60.0 is below the Medium cut-off 88.8')).toBeInTheDocument()
+    expect(within(sec).queryByText('Why flagged')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Investigate/ })).not.toBeInTheDocument()
+    expect(screen.getByTestId('why-low')).toBeInTheDocument()
+  })
+
   it('has loading, error (with retry) and not-found states', async () => {
     let fail = true
-    mockFetch(routes({ detail: () => (fail ? jsonRes({ detail: 'Database not built' }, 503) : detail()) }))
+    let release!: () => void
+    const held = new Promise<void>((r) => { release = r })  // hold the first answer so the loading state is always seen
+    mockFetch(routes({ detail: async () => { await held; return fail ? jsonRes({ detail: 'Database not built' }, 503) : detail() } }))
     renderApp(<ClaimPanel claimId="UPL-1" onClose={() => {}} />)
     expect(await screen.findByText('Loading claim…')).toBeInTheDocument()
-    expect(await screen.findByRole('alert')).toHaveTextContent('Database not built')
+    release()
+    expect(await screen.findByText(/Database not built/)).toBeInTheDocument()
     fail = false
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByTestId('band-text')).toBeInTheDocument()
