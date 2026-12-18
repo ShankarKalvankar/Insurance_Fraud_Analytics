@@ -114,10 +114,6 @@ export default function Layout() {
             </div>
           ))}
         </nav>
-        <div className="m-3 rounded-lg border border-shell-line bg-shell-raised p-3 text-[11px] leading-relaxed text-shell-muted">
-          <div className="font-medium text-shell-text">Synthetic data</div>
-          Scores rank claims for review. A person makes every decision.
-        </div>
       </aside>
 
       <div className="lg:pl-64">
