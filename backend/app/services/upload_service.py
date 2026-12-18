@@ -1058,13 +1058,6 @@ def claim_detail(con, eff: dict, c: UploadedClaim) -> dict:
 
 
 UC = UploadedClaim
-HEAVY = (
-    UC.canon,
-    UC.shap_reasons,
-    UC.rule_factors,
-    UC.severity,
-    UC.limited_reasons,
-)  # not needed for lists and counts
 
 
 def _hybrid_sql(eff: dict):
@@ -1098,6 +1091,130 @@ def _runs_by_claim(session, claim_ids: list[str]) -> tuple[dict[str, AgentRun], 
     return latest, decided
 
 
+_REASON_LABEL = {
+    "AMOUNT_VS_NORM": "Amount well above the usual cost of the procedure",
+    "EARLY_TENURE": "Policy is very new",
+    "WATCHLIST_HOSPITAL": "Hospital is on the watchlist",
+    "CLAIM_FREQUENCY": "Many recent claims on the policy",
+    "LATE_SUBMISSION": "Submitted long after discharge",
+    "duplicate_within_14d": "Same policy and procedure claimed within 14 days",
+    "is_ring_doctor": "Treating doctor is in a high-risk group",
+    "frequent_claimant": "Many recent claims on the policy",
+    "amount_to_norm_ratio": "Amount well above the usual cost of the procedure",
+    "log_claim_amount": "Amount well above the usual cost of the procedure",
+}
+
+
+def _detail_for_why(c: UploadedClaim, band, hyb) -> dict:
+    return {
+        "claim": {"claim_id": c.claim_id, "claim_amount": c.data.get("claim_amount")},
+        "scores": {"risk_band": band, "hybrid_score": hyb},
+        "rule_factors": c.rule_factors or [],
+        "shap_reasons": c.shap_reasons or [],
+        "severity": c.severity,
+        "upload": {"limited_data": c.limited_data, "limited_reasons": c.limited_reasons or []},
+    }
+
+
+def why_flagged(c: UploadedClaim, band, hyb, eff: dict) -> list[str]:
+    """Why the claim got its band, in words, from the stored rule factors and model drivers (no LLM).
+
+    High/Medium: the top reasons it was flagged. Low: why it is Low (score vs the cut-off, rules, what lowered it).
+    """
+    from . import summary_service as SS
+
+    detail = _detail_for_why(c, band, hyb)
+    if band == "Low":
+        return SS.why_low(detail, eff)
+    return SS.build_context(detail)["facts"][:3]
+
+
+def _reason_keys(c: UploadedClaim) -> list[str]:
+    """Labels of the things that pushed this claim up: fired rule factors and positive model drivers (once each)."""
+    from .summary_service import _SHAP_COVERED_BY  # model drivers that are the same thing as a rule factor
+
+    keys: list[str] = []
+    fired = {f["factor"] for f in (c.rule_factors or []) if f.get("points", 0) > 0}
+    for f in fired:
+        keys.append(_REASON_LABEL.get(f, f.replace("_", " ").capitalize()))
+    for r in sorted(c.shap_reasons or [], key=lambda r: -r["contribution"]):
+        if r["contribution"] <= 0.1:
+            break
+        k = _SHAP_COVERED_BY.get(r["feature"], r["feature"])
+        keys.append(_REASON_LABEL.get(k, k.replace("_", " ").capitalize()))
+        if len(keys) >= 6:
+            break
+    return list(dict.fromkeys(keys))
+
+
+def upload_summary(session, eff: dict, up: Upload) -> dict:
+    """A plain summary of one upload: bands, the amount in High/Medium claims, the most common reasons and the top claims.
+
+    Worked out from the stored scores and reasons, with no LLM. It says which claims to look at first, not which are fraud.
+    """
+    claims = list(
+        session.scalars(
+            select(UC).options(defer(UC.canon)).where(UC.upload_id == up.upload_id).order_by(UC.row_number)
+        )
+    )
+    by_band = {"High": 0, "Medium": 0, "Low": 0}
+    reasons: dict[str, int] = {}
+    flagged = []
+    unscored = 0
+    for c in claims:
+        hyb, band = cs.hybrid_and_band(eff, c.ml_percentile, c.rule_score)
+        if band is None:
+            unscored += 1
+            continue
+        by_band[band] += 1
+        if band == "Low":
+            continue
+        for k in _reason_keys(c):
+            reasons[k] = reasons.get(k, 0) + 1
+        why = why_flagged(c, band, hyb, eff)
+        flagged.append(
+            {
+                "claim_id": c.claim_id,
+                "risk_band": band,
+                "hybrid_score": round(hyb, 2),
+                "claim_amount": c.data.get("claim_amount"),
+                "why": why[:2],
+            }
+        )
+    flagged.sort(key=lambda f: -f["hybrid_score"])
+    n_flag = by_band["High"] + by_band["Medium"]
+    top = sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    scored = sum(by_band.values())
+    if not claims:
+        text = "No claims were accepted from this upload, so there is nothing to score."
+    elif not scored:
+        text = f"{len(claims)} claim(s) accepted; scoring has not finished yet."
+    else:
+        text = (
+            f"{scored} claim(s) scored: {by_band['High']} High, {by_band['Medium']} Medium, {by_band['Low']} Low. "
+            + (
+                f"{n_flag} claim(s) are worth a person's review first."
+                if n_flag
+                else "No claim reached Medium or High, so only routine checks are needed."
+            )
+            + " Low claims are not sent for investigation; each one says why it is Low."
+            + " A High or Medium band means 'look at this first', not that the claim is fraud: a person decides."
+        )
+    return {
+        "upload_id": up.upload_id,
+        "text": text,
+        "scored": scored,
+        "not_scored": unscored,
+        "by_band": by_band,
+        "flagged_claims": n_flag,
+        "flagged_amount": round(sum(f["claim_amount"] or 0 for f in flagged), 2),
+        "limited_data": sum(1 for c in claims if c.limited_data),
+        "rejected_rows": up.rows_rejected,
+        "top_reasons": [{"reason": k, "claims": v} for k, v in top],
+        "top_claims": flagged[:5],
+    }
+
+
 def claim_rows(session, eff: dict, claims: list[UploadedClaim]) -> list[dict]:
     runs, decided = _runs_by_claim(session, [c.claim_id for c in claims])
     out = []
@@ -1125,6 +1242,7 @@ def claim_rows(session, eff: dict, claims: list[UploadedClaim]) -> list[dict]:
                 "hybrid_score": None if hyb is None else round(hyb, 2),
                 "risk_band": band,
                 "limited_data": c.limited_data,
+                "why": why_flagged(c, band, hyb, eff) if band else [],
                 "status": status,
                 "run_id": run.run_id if run else None,
                 "run_status": run.status if run else None,
@@ -1166,7 +1284,7 @@ def list_claims(
     ordering = key.desc().nulls_last() if str(order).lower() == "desc" else key.asc().nulls_last()
     rows = session.scalars(
         select(UC)
-        .options(*[defer(c) for c in HEAVY])
+        .options(defer(UC.canon))
         .where(*where)
         .order_by(ordering, UC.claim_id)
         .limit(page_size)
@@ -1282,6 +1400,7 @@ def export_rows(session, eff: dict, up: Upload) -> tuple[list[str], list[list]]:
         "rule_score",
         "ml_prob",
         "limited_data",
+        "why_flagged",
         "result",
         "reason",
     ]
@@ -1301,6 +1420,7 @@ def export_rows(session, eff: dict, up: Upload) -> tuple[list[str], list[list]]:
                 c.rule_score,
                 c.ml_prob,
                 "yes" if c.limited_data else "no",
+                "; ".join(r["why"]),
                 "accepted",
                 "; ".join(c.limited_reasons or []),
             ]
@@ -1309,6 +1429,7 @@ def export_rows(session, eff: dict, up: Upload) -> tuple[list[str], list[list]]:
         rows.append(
             [
                 e["row"],
+                None,
                 None,
                 None,
                 None,

@@ -15,6 +15,7 @@ from ..db import sqlite_session
 from ..deps import current_user, get_duck, get_session
 from ..models_sql import AgentRun, Decision, RunStep
 from ..services import claims_service as cs
+from ..services import settings_service as settings_svc
 from ..services.audit_service import audit
 
 router = APIRouter(tags=["agent"], dependencies=[Depends(current_user)])
@@ -96,6 +97,17 @@ def investigate(
 ):
     if cs.claim_core(con, claim_id)[0] is None:
         raise HTTPException(404, "Claim not found")
+    eff = settings_svc.effective(session)
+    d = cs.get_claim_detail(con, eff, claim_id)
+    sc = (d or {}).get("scores") or {}
+    if (
+        sc.get("risk_band") == "Low"
+    ):  # Low claims are not sent to the agent; the claim page says why it is Low
+        raise HTTPException(
+            409,
+            f"This claim is in the Low band (hybrid {sc['hybrid_score']:.1f}, below the Medium cut-off "
+            f"{eff['risk_medium_hybrid']:.1f}), so it is not sent for investigation.",
+        )
     run = _start(session, claim_id, user)
     return {"run_id": run.run_id, "status": run.status}
 

@@ -153,6 +153,12 @@ def upload_detail(upload_id: str, session=Depends(get_session)):
 SORTS = {"hybrid_score", "claim_amount", "row_number", "claim_id", "risk_band"}
 
 
+@router.get("/{upload_id}/summary")
+def upload_summary(upload_id: str, session=Depends(get_session)):
+    """Plain summary of one upload: counts by band, the most common reasons, the top claims. No LLM."""
+    return US.upload_summary(session, st.effective(session), _upload(session, upload_id))
+
+
 @router.get("/{upload_id}/claims")
 def upload_claims(
     upload_id: str,

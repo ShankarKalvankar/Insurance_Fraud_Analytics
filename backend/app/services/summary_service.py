@@ -13,6 +13,7 @@ from threading import Lock
 from ..agent import prompts as P
 from ..agent.llm import BaseLLM, LLMOutputError, MockLLM, get_llm
 from ..agent.schemas import ClaimSummary
+from ..ml.explain import driver_label
 
 log = logging.getLogger("fraud.summary")
 
@@ -39,15 +40,6 @@ _CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
 _LOCK = Lock()
 
 
-def _plain(text: str) -> str:
-    """'Amount is 2.70x the procedure norm: +0.52' -> 'Amount is 2.70x the procedure norm' (the log-odds is for charts)."""
-    return (
-        text.rsplit(":", 1)[0]
-        if text.rsplit(":", 1)[-1].strip().lstrip("+-").replace(".", "", 1).isdigit()
-        else text
-    )
-
-
 def docs_note(docs: dict | None, provider: str) -> str:
     """The sentence about documents. Never claims a file was read when it was not."""
     if not docs or not docs.get("documents"):
@@ -72,6 +64,32 @@ def docs_note(docs: dict | None, provider: str) -> str:
     )
 
 
+def why_low(detail: dict, eff: dict) -> list[str]:
+    """Why a Low-band claim is Low, in words: the score against the cut-off, the rules, and what pulled the model down.
+
+    From the stored scores, rule factors and model drivers only (no LLM). Empty when the claim is not Low."""
+    sc = detail.get("scores") or {}
+    if sc.get("risk_band") != "Low" or sc.get("hybrid_score") is None:
+        return []
+    out = [
+        f"Hybrid score {sc['hybrid_score']:.1f} is below the Medium cut-off {eff['risk_medium_hybrid']:.1f}"
+    ]
+    fired = [f for f in detail.get("rule_factors") or [] if f.get("points", 0) > 0]
+    if fired:
+        out.append(
+            "Only a small rule signal: "
+            + "; ".join(f"{f['detail']} (+{f['points']} rule points)" for f in fired[:2])
+        )
+    else:
+        out.append("No rule factor fired")
+    down = sorted(
+        (r for r in detail.get("shap_reasons") or [] if r["contribution"] < 0),
+        key=lambda r: r["contribution"],
+    )
+    out += [f"Lowers the score: {driver_label(r['feature'], r.get('value'))}" for r in down[:2]]
+    return out
+
+
 def build_context(detail: dict, docs: dict | None = None) -> dict:
     """Facts ("why flagged") and candidate checks from the claim state. Pure, no LLM."""
     sc = detail.get("scores") or {}
@@ -82,7 +100,7 @@ def build_context(detail: dict, docs: dict | None = None) -> dict:
     for r in shap:
         if _SHAP_COVERED_BY.get(r["feature"]) in fired_names:
             continue
-        facts.append(_plain(r["text"]))
+        facts.append(driver_label(r["feature"], r.get("value")))
         if len(facts) >= 6:
             break
     sev = detail.get("severity")

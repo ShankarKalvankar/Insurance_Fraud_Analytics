@@ -52,6 +52,8 @@ export interface ShapReason { feature: string; value: number | null; contributio
 
 export interface ClaimDetail {
   claim: Record<string, string | number | boolean | null>
+  /** why a Low-band claim is Low (empty for other bands) */
+  why_low?: string[]
   is_live_arrival: boolean
   policy: Record<string, string | number | boolean | null> | null
   customer: Record<string, string | number | boolean | null> | null
@@ -298,9 +300,23 @@ export interface UploadedRow {
   hybrid_score: number | null
   risk_band: RiskBand | null
   limited_data: boolean
+  why?: string[]
   status: 'Validated' | 'Scored' | 'Investigated' | 'Decision'
   run_id: string | null
   run_status: RunStatus | null
+}
+export interface UploadSummary {
+  upload_id: string
+  text: string
+  scored: number
+  not_scored: number
+  by_band: { High: number; Medium: number; Low: number }
+  flagged_claims: number
+  flagged_amount: number
+  limited_data: number
+  rejected_rows: number
+  top_reasons: { reason: string; claims: number }[]
+  top_claims: { claim_id: string; risk_band: RiskBand; hybrid_score: number; claim_amount: number | null; why: string[] }[]
 }
 export interface UploadSchema {
   columns: { name: string; required: boolean; type: string; description: string; example: string }[]

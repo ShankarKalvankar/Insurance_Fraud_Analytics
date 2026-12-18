@@ -247,6 +247,16 @@ def hybrid_and_band(
 
 
 def get_claim_detail(con, eff: dict, claim_id: str) -> dict | None:
+    """The claim with scores and explanations; `why_low` says why a Low-band claim is Low (empty for other bands)."""
+    from .summary_service import why_low
+
+    d = _claim_detail(con, eff, claim_id)
+    if d is not None:
+        d["why_low"] = why_low(d, eff)
+    return d
+
+
+def _claim_detail(con, eff: dict, claim_id: str) -> dict | None:
     from . import upload_service as US
 
     if up := US.get_claim(claim_id):

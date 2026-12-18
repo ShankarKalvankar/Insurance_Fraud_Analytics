@@ -182,3 +182,14 @@ def test_recall_target_threshold():
         E.recall_target_threshold(y, s, 0.6) == 7.0
     )  # 2 of 3 frauds (67%) is the first level that reaches 60%
     assert E.recall_target_threshold(y, s, 1.0) == 5.0
+
+
+def test_yes_no_drivers_at_zero_are_worded_as_the_negative():
+    from app.ml.explain import driver_label
+
+    assert driver_label("is_ring_doctor", 0.0) == "Treating doctor is not in the high-risk doctor group"
+    assert driver_label("is_ring_doctor", 1.0) == "Treating doctor is in the high-risk doctor group"
+    assert driver_label("duplicate_within_14d", 0.0).startswith("No other claim")
+    assert driver_label("is_watchlist_hospital", 0.0) == "Hospital is not on the fraud watchlist"
+    assert driver_label("amount_to_norm_ratio", 0.6) == "Amount is 0.60x the procedure norm"
+    assert driver_label("amount_to_norm_ratio", None) == "Amount to norm ratio"

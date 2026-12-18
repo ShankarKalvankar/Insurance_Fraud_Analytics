@@ -66,6 +66,17 @@ HUMAN = {  # feature -> sentence template used by explain.py ({v} = raw value)
     "duplicate_within_14d": "Same policy and procedure claimed within 14 days",
 }
 
+HUMAN_WHEN_NO = (
+    {  # yes/no features: what the sentence must say when the value is 0 (the HUMAN text describes 1)
+        "early_tenure": "Policy older than 90 days at admission",
+        "frequent_claimant": "Not a repeat claimant (fewer than 2 earlier claims in 180 days)",
+        "late_submission": "Submitted within 60 days of discharge",
+        "is_watchlist_hospital": "Hospital is not on the fraud watchlist",
+        "is_ring_doctor": "Treating doctor is not in the high-risk doctor group",
+        "duplicate_within_14d": "No other claim on the same policy and procedure within 14 days",
+    }
+)
+
 
 class Reference:
     """Reference data from ref.* and config.severity_model (loaded once)."""

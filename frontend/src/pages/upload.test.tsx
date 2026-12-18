@@ -21,8 +21,8 @@ const upload = (over = {}) => ({
   progress: { uploaded: true, validated: true, scored: true, investigated: 0, decided: 0, total: 7 }, ...over,
 })
 const rows = [
-  { claim_id: 'UPL-1', upload_id: 'UPL-A', row_number: 3, policy_number: 'DEMO-HS-006981', hospital_id: 'H05', procedure_code: 'PROC-CARD-PTCA1', claim_amount: 850200, submission_date: '2026-12-18', rule_score: 60, ml_prob: 0.16, hybrid_score: 97.7, risk_band: 'High', limited_data: false, status: 'Scored', run_id: null, run_status: null },
-  { claim_id: 'UPL-2', upload_id: 'UPL-A', row_number: 4, policy_number: 'NEW-1', hospital_id: 'H02', procedure_code: 'PROC-GEN-APPX', claim_amount: 142000, submission_date: '2026-12-14', rule_score: 0, ml_prob: 0.01, hybrid_score: 60.0, risk_band: 'Low', limited_data: true, status: 'Scored', run_id: null, run_status: null },
+  { claim_id: 'UPL-1', upload_id: 'UPL-A', row_number: 3, policy_number: 'DEMO-HS-006981', hospital_id: 'H05', procedure_code: 'PROC-CARD-PTCA1', claim_amount: 850200, submission_date: '2026-12-18', rule_score: 60, ml_prob: 0.16, hybrid_score: 97.7, risk_band: 'High', limited_data: false, why: ['Same policy and procedure claimed within 14 days: +3.42'], status: 'Scored', run_id: null, run_status: null },
+  { claim_id: 'UPL-2', upload_id: 'UPL-A', row_number: 4, policy_number: 'NEW-1', hospital_id: 'H02', procedure_code: 'PROC-GEN-APPX', claim_amount: 142000, submission_date: '2026-12-14', rule_score: 0, ml_prob: 0.01, hybrid_score: 60.0, risk_band: 'Low', limited_data: true, why: ['Hybrid score 60.0 is below the Medium cut-off 88.8', 'No rule factor fired'], status: 'Scored', run_id: null, run_status: null },
 ]
 const panelRoutes = (id: string): Parameters<typeof mockFetch>[0] => [
   ['GET', new RegExp(`/api/claims/${id}$`), () => ({
@@ -35,6 +35,13 @@ const panelRoutes = (id: string): Parameters<typeof mockFetch>[0] => [
   ['GET', new RegExp(`/api/claims/${id}/events`), () => []],
   ['GET', new RegExp(`/api/runs\\?claim_id=${id}`), () => ({ items: [], total: 0 })],
 ]
+const summary = (over = {}) => ({
+  upload_id: 'UPL-A', text: '7 claim(s) scored: 2 High, 1 Medium, 4 Low. 3 claim(s) are worth a person\'s review first. A High or Medium band means \'look at this first\', not that the claim is fraud: a person decides.',
+  scored: 7, not_scored: 0, by_band: { High: 2, Medium: 1, Low: 4 }, flagged_claims: 3, flagged_amount: 1500000, limited_data: 1, rejected_rows: 2,
+  top_reasons: [{ reason: 'Same policy and procedure claimed within 14 days', claims: 2 }, { reason: 'Policy is very new', claims: 1 }],
+  top_claims: [{ claim_id: 'UPL-1', risk_band: 'High', hybrid_score: 97.7, claim_amount: 850200, why: ['Same policy and procedure claimed within 14 days: +3.42', 'Claim 850,200 is 2.70x the procedure norm'] }], ...over,
+})
+const summaryRoute: Parameters<typeof mockFetch>[0][number] = ['GET', /\/api\/uploads\/UPL-A\/summary/, () => summary()]
 const base = (): Parameters<typeof mockFetch>[0] => [
   ['GET', /\/api\/uploads\/schema/, () => schema],
   ['GET', /\/api\/uploads\?page_size/, () => ({ items: [], total: 0 })],
@@ -66,6 +73,7 @@ describe('Upload page: batch', () => {
       ...base(), ...panelRoutes('UPL-1'),
       ['POST', /\/api\/uploads\/batch/, () => upload()],
       ['GET', /\/api\/uploads\/UPL-A$/, () => upload()],
+      summaryRoute,
       ['GET', /\/api\/uploads\/UPL-A\/claims/, () => ({ items: rows, total: 2, page: 1, page_size: 50, pages: 1 })],
       ['GET', /\/api\/uploads\/UPL-A\/rejected/, () => new Response('row\n', { status: 200 })],
     ])
@@ -98,7 +106,7 @@ describe('Upload page: batch', () => {
     await waitFor(() => expect(calls.some((c) => /UPL-A\/rejected/.test(c.url))).toBe(true))
 
     // results table: click opens the panel without leaving the page
-    const row = (await screen.findByText('UPL-1')).closest('tr')!
+    const row = (await screen.findByRole('cell', { name: 'UPL-1' })).closest('tr')!
     expect(within(row).getByText('▲')).toBeInTheDocument()
     expect(within(screen.getByText('UPL-2').closest('tr')!).getByText(/Limited/)).toBeInTheDocument()
     await userEvent.click(row)
@@ -119,7 +127,7 @@ describe('Upload page: batch', () => {
     renderApp(<Upload />)
     await userEvent.upload(await screen.findByLabelText(/Spreadsheet/), new File(['a'], 'c.csv'))
     await userEvent.click(screen.getByRole('button', { name: 'Upload and score' }))
-    await screen.findByText('UPL-1')
+    await screen.findByRole('cell', { name: 'UPL-1' })
     await userEvent.click(within(screen.getByRole('group', { name: 'Risk filter' })).getByRole('button', { name: 'High' }))
     await waitFor(() => expect(calls.some((c) => /claims\?page=1&page_size=50&risk_band=High/.test(c.url))).toBe(true))
   })
@@ -217,6 +225,7 @@ describe('Upload page: history', () => {
       ['GET', /\/api\/uploads\/schema/, () => schema],
       ['GET', /\/api\/uploads\?page_size/, () => ({ total: 2, items: [upload({ errors: undefined }), upload({ upload_id: 'UPL-B', kind: 'single', file_name: null, rows_total: 1, rows_accepted: 1, rows_rejected: 0, high: 0, medium: 0, low: 1, limited_data: 0, errors: undefined, errors_total: 0 })] })],
       ['GET', /\/api\/uploads\/UPL-A$/, () => upload()],
+      summaryRoute,
       ['GET', /\/api\/uploads\/UPL-A\/claims/, () => ({ items: rows, total: 2, page: 1, page_size: 50, pages: 1 })],
     ])
     renderApp(<Upload />)
@@ -225,7 +234,7 @@ describe('Upload page: history', () => {
     expect(within(hist).getByText('Single claim')).toBeInTheDocument()
     expect(within(hist).getAllByText('2').length).toBeGreaterThan(0)  // rejected / high counts
     await userEvent.click(within(hist).getByRole('button', { name: 'claims.csv' }))
-    expect(await screen.findByText('UPL-1')).toBeInTheDocument()
+    expect(await screen.findByRole('cell', { name: 'UPL-1' })).toBeInTheDocument()
   })
   it('has an empty state', async () => {
     mockFetch(base())
@@ -267,5 +276,29 @@ describe('Upload page: delete', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     expect(await screen.findByText(/kept for the audit trail/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete claims.csv' })).toBeInTheDocument()
+  })
+})
+
+describe('Upload page: summary and why flagged', () => {
+  it('shows a plain summary, the common reasons, the top claims, and why each claim was flagged', async () => {
+    mockFetch([
+      ...base(),
+      ['GET', /\/api\/uploads\?page_size/, () => ({ items: [upload()], total: 1 })],
+      ['GET', /\/api\/uploads\/UPL-A$/, () => upload()],
+      summaryRoute,
+      ['GET', /\/api\/uploads\/UPL-A\/claims/, () => ({ items: rows, total: 2, page: 1, page_size: 50, pages: 1 })],
+    ])
+    renderApp(<Upload />)
+    await userEvent.click(await screen.findByRole('button', { name: 'claims.csv' }))
+    const box = await screen.findByRole('region', { name: 'Upload summary' })
+    expect(within(box).getByText(/7 claim\(s\) scored: 2 High, 1 Medium, 4 Low/)).toBeInTheDocument()
+    expect(within(box).getByText(/not that the claim is fraud/)).toBeInTheDocument()
+    expect(within(box).getByText(/Same policy and procedure claimed within 14 days: 2 claims/)).toBeInTheDocument()
+    expect(within(box).getByText(/Policy is very new: 1 claim$/)).toBeInTheDocument()
+    expect(within(box).getByRole('button', { name: 'UPL-1' })).toBeInTheDocument()
+    expect(within(box).getByText(/1 claim\(s\) used default values/)).toBeInTheDocument()
+    expect(await screen.findByRole('columnheader', { name: 'Why this band' })).toBeInTheDocument()
+    expect(screen.getAllByText('Same policy and procedure claimed within 14 days: +3.42').length).toBeGreaterThan(0)
+    expect(screen.getByText('Hybrid score 60.0 is below the Medium cut-off 88.8')).toBeInTheDocument()  // a Low row says why it is Low
   })
 })

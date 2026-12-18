@@ -236,11 +236,28 @@ def test_low_score_claim_is_cleared_without_approval(client):
     cid = client.get("/api/claims", params={"risk_band": "Low", "lob": "Health", "page_size": 1}).json()[
         "items"
     ][0]["claim_id"]
-    run_id = start(client, cid)
+    # the Investigate button/endpoint refuses a Low claim and says why
+    r = client.post(f"/api/claims/{cid}/investigate")
+    assert r.status_code == 409 and "Low band" in r.json()["detail"] and "not sent" in r.json()["detail"]
+    assert client.get("/api/runs", params={"claim_id": cid}).json()["total"] == 0
+    # the claim says why it is Low
+    why = client.get(f"/api/claims/{cid}").json()["why_low"]
+    assert why and "below the Medium cut-off" in why[0]
+    # the graph itself still clears a Low claim at the score step (the path the live replay uses)
+    from app.agent import runner as R
+    from app.db import sqlite_session
+
+    with sqlite_session() as s:
+        run_id = R.create_run(s, cid, "tester").run_id
+    R.submit_run(run_id, cid, "tester")
     run = wait_for(client, run_id, {"cleared", "completed", "failed"})
     assert run["status"] == "cleared"
     assert [s["node"] for s in run["steps"]] == ["score"] and "cleared" in run["steps"][0]["summary"]
     assert run["report"] is None and run["decisions"] == []
+
+
+def test_a_flagged_claim_has_no_why_low(client):
+    assert client.get(f"/api/claims/{EXAMPLE}").json()["why_low"] == []
 
 
 def test_non_health_claim_is_not_scored_and_cleared(client):

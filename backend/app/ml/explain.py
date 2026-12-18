@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import xgboost as xgb
 
-from .features import HUMAN
+from .features import HUMAN, HUMAN_WHEN_NO
 
 
 def contributions(booster: xgb.Booster, X: pd.DataFrame) -> pd.DataFrame:
@@ -15,13 +15,21 @@ def contributions(booster: xgb.Booster, X: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def reason_text(feature: str, value: float, contrib: float) -> str:
+def driver_label(feature: str, value: float | None) -> str:
+    """The sentence for a feature at its value. A yes/no feature at 0 says the negative ("Hospital is not on ...")."""
+    if feature in HUMAN_WHEN_NO and value is not None and value == 0:
+        return HUMAN_WHEN_NO[feature]
     tpl = HUMAN.get(feature, feature)
+    if "{" in tpl and value is None:
+        return feature.replace("_", " ").capitalize()
     try:
-        label = tpl.format(v=value)
+        return tpl.format(v=value)
     except (ValueError, KeyError):
-        label = tpl
-    return f"{label}: {contrib:+.2f}"
+        return tpl
+
+
+def reason_text(feature: str, value: float, contrib: float) -> str:
+    return f"{driver_label(feature, value)}: {contrib:+.2f}"
 
 
 def top_reasons(contribs: pd.DataFrame, X: pd.DataFrame, k: int = 5) -> list[list[dict]]:

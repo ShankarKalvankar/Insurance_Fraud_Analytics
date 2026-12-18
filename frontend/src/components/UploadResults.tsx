@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, downloadFile } from '../lib/api'
 import { dateTime, num, rupees } from '../lib/format'
-import type { Page, UploadedRow, UploadInfo } from '../lib/types'
+import type { Page, UploadedRow, UploadInfo, UploadSummary } from '../lib/types'
 import Pager from './Pager'
 import { Card, Empty, ErrorBox, RiskBadge, Spinner } from './ui'
 import { useToast } from './toastContext'
@@ -56,6 +56,40 @@ export function Counts({ u }: { u: UploadInfo }) {
       <span className={`${chip} bg-emerald-100 text-emerald-800`}>● {u.low} Low</span>
       {u.limited_data > 0 && <span className={`${chip} bg-amber-100 text-amber-900`}>⚠ {u.limited_data} limited data</span>}
     </div>
+  )
+}
+
+/** What the upload came to, in plain words: bands, money in High/Medium claims, the most common reasons, the top claims. */
+export function SummaryBox({ uploadId, scored, onOpen }: { uploadId: string; scored: boolean; onOpen: (claimId: string) => void }) {
+  const q = useQuery({ queryKey: ['uploads', 'summary', uploadId, scored], queryFn: () => api<UploadSummary>(`/uploads/${uploadId}/summary`) })
+  if (q.isPending) return <Spinner rows={2} text="Summarising…" />
+  if (q.isError) return <ErrorBox error={q.error} retry={() => q.refetch()} />
+  const s = q.data
+  return (
+    <section aria-label="Upload summary" className="space-y-2 rounded border border-sky-200 bg-sky-50 p-3 text-sm">
+      <h3 className="font-medium">Summary</h3>
+      <p>{s.text}</p>
+      {s.flagged_claims > 0 && <p>Claimed amount in the High and Medium claims: <strong>{rupees(s.flagged_amount)}</strong>.</p>}
+      {s.limited_data > 0 && <p className="text-amber-900">⚠ {s.limited_data} claim(s) used default values because the policy was not found, so read their scores with care.</p>}
+      {s.top_reasons.length > 0 && (
+        <div>
+          <p className="font-medium">Why claims were flagged (High and Medium)</p>
+          <ul className="list-disc pl-5">{s.top_reasons.map((r) => <li key={r.reason}>{r.reason}: {r.claims} claim{r.claims === 1 ? '' : 's'}</li>)}</ul>
+        </div>
+      )}
+      {s.top_claims.length > 0 && (
+        <div>
+          <p className="font-medium">Look at these first</p>
+          <ul className="space-y-1">{s.top_claims.map((c) => (
+            <li key={c.claim_id}>
+              <button onClick={() => onOpen(c.claim_id)} className="font-medium text-sky-700 hover:underline">{c.claim_id}</button>{' '}
+              <RiskBadge band={c.risk_band} /> <span className="tabular-nums">{rupees(c.claim_amount)}</span>
+              {c.why.length > 0 && <span className="text-slate-700"> — {c.why.join('; ')}</span>}
+            </li>
+          ))}</ul>
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -118,6 +152,7 @@ export default function UploadResults({ uploadId, onOpen, selected }: { uploadId
         {u.status === 'failed' && <p role="alert" className="rounded border border-red-200 bg-red-50 p-2 text-sm text-red-900">{u.detail}</p>}
         {u.detail && u.status !== 'failed' && <p className="text-xs text-slate-600">{u.detail}</p>}
         <Errors u={u} />
+        {u.rows_accepted > 0 && <SummaryBox uploadId={uploadId} scored={scored} onOpen={onOpen} />}
         {u.rows_accepted === 0 && u.errors_total === 0 && <Empty title="No claims in this upload." />}
         {u.rows_accepted > 0 && (
           <>
@@ -139,7 +174,7 @@ export default function UploadResults({ uploadId, onOpen, selected }: { uploadId
                 <div className="overflow-x-auto rounded border border-slate-200">
                   <table className="w-full text-sm">
                     <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-                      <tr><th className="px-3 py-2">Claim</th><th>Policy</th><th>Hospital</th><th>Procedure</th><th className="text-right">Amount</th><th className="text-right">Hybrid</th><th className="px-3">Risk</th><th>Data</th><th>Status</th></tr>
+                      <tr><th className="px-3 py-2">Claim</th><th>Policy</th><th>Hospital</th><th>Procedure</th><th className="text-right">Amount</th><th className="text-right">Hybrid</th><th className="px-3">Risk</th><th title="High/Medium: why it was flagged. Low: why it is Low.">Why this band</th><th>Data</th><th>Status</th></tr>
                     </thead>
                     <tbody>
                       {rows.data.items.map((r) => (
@@ -153,6 +188,7 @@ export default function UploadResults({ uploadId, onOpen, selected }: { uploadId
                           <td className="text-right tabular-nums">{rupees(r.claim_amount)}</td>
                           <td className="text-right tabular-nums">{num(r.hybrid_score, 1)}</td>
                           <td className="px-3">{r.risk_band ? <RiskBadge band={r.risk_band} /> : <span className="text-xs text-slate-500">{scored ? 'Not scored' : 'Scoring…'}</span>}</td>
+                          <td className="max-w-md py-1 pr-3 text-xs text-slate-700">{r.why && r.why.length > 0 ? <ul className="list-disc pl-4">{r.why.map((w) => <li key={w}>{w}</li>)}</ul> : <span className="text-slate-400">—</span>}</td>
                           <td>{r.limited_data ? <span className="text-xs text-amber-800" title="The policy or doctor was not found, so defaults were used">⚠ Limited</span> : <span className="text-xs text-slate-500">Full</span>}</td>
                           <td className="pr-3 text-xs">{r.status}</td>
                         </tr>

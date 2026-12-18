@@ -88,6 +88,19 @@ describe('agent panel: investigate -> live steps -> pause -> decision -> resume'
   })
 })
 
+describe('AgentPanel for a Low-band claim', () => {
+  it('has no Investigate button and shows why the claim is Low', async () => {
+    const calls = mockFetch([['GET', /\/api\/runs\?claim_id=C9/, () => ({ items: [], total: 0 })]])
+    renderApp(<AgentPanel claimId="C9" whyLow={['Hybrid score 60.0 is below the Medium cut-off 88.8', 'No rule factor fired']} />)
+    const box = await screen.findByTestId('why-low')
+    expect(within(box).getByText(/not sent for investigation/)).toBeInTheDocument()
+    expect(within(box).getByText('Hybrid score 60.0 is below the Medium cut-off 88.8')).toBeInTheDocument()
+    expect(within(box).getByText('No rule factor fired')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Investigate/ })).not.toBeInTheDocument()
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+})
+
 describe('mock LLM banner', () => {
   beforeEach(() => vi.unstubAllGlobals())
   it('is shown for the mock provider', async () => {

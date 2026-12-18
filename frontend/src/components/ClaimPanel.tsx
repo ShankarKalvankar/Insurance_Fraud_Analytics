@@ -213,7 +213,7 @@ export default function ClaimPanel({ claimId, onClose }: { claimId: string; onCl
             </Section>
 
             <Section title="Actions">
-              <AgentPanel claimId={claimId} />
+              <AgentPanel claimId={claimId} whyLow={d.data?.why_low} />
             </Section>
 
             <Section title="Why flagged: rule factors">

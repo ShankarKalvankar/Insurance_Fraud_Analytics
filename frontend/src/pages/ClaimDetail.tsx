@@ -114,7 +114,7 @@ export default function ClaimDetail() {
         </Card>
       )}
 
-      <AgentPanel claimId={claimId} />
+      <AgentPanel claimId={claimId} whyLow={d.data.why_low} />
 
       <Card title="Documents and OCR checks">
         {docs.isPending ? <Spinner /> : docs.isError ? <ErrorBox error={docs.error} retry={() => docs.refetch()} /> : <DocumentViewer data={docs.data} />}

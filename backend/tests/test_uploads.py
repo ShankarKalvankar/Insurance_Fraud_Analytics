@@ -318,6 +318,7 @@ def test_every_upload_endpoint_needs_the_login():
             ("delete", "/api/uploads/UPL-X"),
             ("get", "/api/uploads/UPL-X/claims"),
             ("get", "/api/uploads/UPL-X/export"),
+            ("get", "/api/uploads/UPL-X/summary"),
             ("get", "/api/uploads/documents/UDOC-X/file"),
             ("get", "/api/claims/UPL-X/summary"),
         ]:
@@ -1024,10 +1025,11 @@ def test_agent_with_a_vision_provider_uses_the_stored_document_findings(client, 
     assert {m["field_name"] for m in f["mismatches"]} == {"bill_total", "patient_name"}
 
 
-def test_a_low_scoring_uploaded_claim_is_cleared_without_approval(client, sample_upload):
+def test_a_low_scoring_uploaded_claim_is_not_sent_for_investigation(client, sample_upload):
     r = client.post("/api/claims/UPL-SAMPLE-006/investigate")
-    run = wait_run(client, r.json()["run_id"], ("cleared", "completed", "failed"))
-    assert run["status"] == "cleared" and [s["node"] for s in run["steps"]] == ["score"]
+    assert r.status_code == 409 and "Low band" in r.json()["detail"]
+    assert client.get("/api/runs", params={"claim_id": "UPL-SAMPLE-006"}).json()["total"] == 0
+    assert "below the Medium cut-off" in client.get("/api/claims/UPL-SAMPLE-006").json()["why_low"][0]
 
 
 def test_known_policy_with_missing_date_of_birth_uses_default_age_not_a_failed_upload(client):
@@ -1133,3 +1135,61 @@ def test_delete_leaves_other_uploads_and_the_warehouse_alone(client, con):
     assert client.get(f"/api/uploads/{b}").status_code == 200
     assert client.get("/api/claims/DEL-B/documents").status_code == 200
     assert con.execute("select count(*) from silver.claims").fetchone()[0] == before
+
+
+# ------------------------------------------------------------------------------------------------ summary and why flagged
+def test_upload_summary_counts_reasons_and_never_calls_a_claim_fraud(client, sample_upload):
+    uid = sample_upload["upload_id"]
+    u = client.get(f"/api/uploads/{uid}").json()
+    s = client.get(f"/api/uploads/{uid}/summary").json()
+    assert s["by_band"] == {"High": u["high"], "Medium": u["medium"], "Low": u["low"]}
+    assert s["scored"] == 7 and s["flagged_claims"] == u["high"] + u["medium"] and s["limited_data"] == 1
+    assert "not that the claim is fraud" in s["text"] and "fraud" not in s["text"].replace(
+        "not that the claim is fraud", ""
+    )
+    flagged = client.get(f"/api/uploads/{uid}/claims").json()["items"]
+    flagged = [r for r in flagged if r["risk_band"] in ("High", "Medium")]
+    assert s["flagged_amount"] == pytest.approx(sum(r["claim_amount"] for r in flagged))
+    assert s["top_reasons"] and all(r["claims"] >= 1 for r in s["top_reasons"])
+    names = [r["reason"] for r in s["top_reasons"]]
+    assert len(names) == len(set(names)) and all(r["claims"] <= s["flagged_claims"] for r in s["top_reasons"])
+    # a model driver that is the same signal as a rule factor is counted once, under the rule's words
+    assert not {"Prior claims 180d", "Is watchlist hospital"} & set(names)
+    assert s["top_claims"][0]["claim_id"] == flagged[0]["claim_id"]  # riskiest first
+    assert client.get("/api/uploads/UPL-NOPE/summary").status_code == 404
+
+
+def test_every_scored_claim_row_says_why_and_the_export_has_it(client, sample_upload):
+    uid = sample_upload["upload_id"]
+    rows = client.get(f"/api/uploads/{uid}/claims").json()["items"]
+    assert all(r["why"] for r in rows)  # every scored claim says why it got its band
+    for low in (r for r in rows if r["risk_band"] == "Low"):
+        assert "below the Medium cut-off" in low["why"][0]
+        # a yes/no driver at 0 is worded as the negative, never as if it were true
+        assert "Lowers the score: Treating doctor is in the high-risk doctor group" not in low["why"]
+        assert any(
+            w == "No rule factor fired" or w.startswith("Only a small rule signal") for w in low["why"]
+        )
+    high = next(r for r in rows if r["risk_band"] == "High")
+    assert high["why"] and "cut-off" not in high["why"][0] and len(high["why"]) <= 3
+    csv_out = client.get(f"/api/uploads/{uid}/export").text
+    assert "why_flagged" in csv_out.splitlines()[0] and high["why"][0].split(":")[0] in csv_out
+    # the claim panel's own summary and the row agree on the leading reason
+    panel = client.get(f"/api/claims/{high['claim_id']}/summary").json()
+    assert panel["why_flagged"][0] == high["why"][0]
+
+
+def test_summary_of_a_batch_with_nothing_accepted(client):
+    r = client.post(
+        "/api/uploads/batch",
+        files={
+            "file": (
+                "bad.csv",
+                csv_bytes([{**GOOD, "claim_id": "SUM-BAD", "claim_amount": "abc"}]),
+                "text/csv",
+            )
+        },
+    )
+    uid = r.json()["upload_id"]
+    s = client.get(f"/api/uploads/{uid}/summary").json()
+    assert s["scored"] == 0 and s["top_claims"] == [] and "nothing to score" in s["text"]
