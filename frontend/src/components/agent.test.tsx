@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { setToken } from '../lib/api'
 import { jsonRes, mockFetch, renderApp, sse, sseRes } from '../test-utils'
 import AgentPanel from './AgentPanel'
-import MockBanner from './MockBanner'
 import { StepText } from './RunView'
 import Markdown from './Markdown'
 import ReportCard from './ReportCard'
@@ -222,22 +221,6 @@ describe('AgentPanel for a Low-band claim', () => {
     expect(within(box).getByText('No rule factor fired')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Investigate/ })).not.toBeInTheDocument()
     expect(calls.some((c) => c.method === 'POST')).toBe(false)
-  })
-})
-
-describe('mock LLM banner', () => {
-  beforeEach(() => vi.unstubAllGlobals())
-  it('is shown for the mock provider', async () => {
-    mockFetch([['GET', /\/api\/health/, () => ({ llm_provider: 'mock' })]])
-    renderApp(<MockBanner />)
-    expect(await screen.findByText(/Mock LLM is active/)).toBeInTheDocument()
-  })
-  it('is hidden for a real provider', async () => {
-    const calls = mockFetch([['GET', /\/api\/health/, () => ({ llm_provider: 'anthropic' })]])
-    renderApp(<MockBanner />)
-    await waitFor(() => expect(calls.length).toBe(1))
-    await new Promise((r) => setTimeout(r, 20))
-    expect(screen.queryByText(/Mock LLM is active/)).not.toBeInTheDocument()
   })
 })
 

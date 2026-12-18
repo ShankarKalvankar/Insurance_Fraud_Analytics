@@ -39,13 +39,13 @@ The agent graph: `score -> (cleared? stop) -> enrich -> doc_check -> investigate
 backend/app/{ml,agent,routers,services}   scoring, agent, API
 backend/scripts                           ingest, train, score, metrics, checks (repro, bench, gap analysis, real-LLM check)
 backend/tests                             291 tests (pytest)
-frontend/src                              pages, components, 88 tests (vitest)
+frontend/src                              pages, components, 85 tests (vitest)
 Data/ (input, never written)   var/ (generated, git-ignored)   .env (secrets, git-ignored)
 ```
 
 ## Look and feel
 
-- **App shell:** a dark sidebar grouped into *Monitor* (Overview, Claims, Live claims, Alerts), *Investigate* (Upload, Agent runs) and *Governance* (Model monitor, Audit); a top bar with where you are, the LLM in use (amber *Mock LLM* chip when it is the mock), the light/dark switch and your user name. On narrow screens the sidebar becomes a menu.
+- **App shell:** a dark sidebar grouped into *Monitor* (Overview, Claims, Live claims, Alerts), *Investigate* (Upload, Agent runs) and *Governance* (Model monitor, Audit); a top bar with where you are, the light/dark switch and your user name. On narrow screens the sidebar becomes a menu.
 - **Dark band:** every page title sits on a dark band with an abstract background: navy light, a ribbon of thin flowing lines and, on the right, a network of linked points (the shape of a fraud ring). On *Overview* and *Model monitor* the headline numbers sit on the band as see-through glass tiles; on the other pages the first card sits across the band's lower edge. The top bar is see-through over the band and turns solid when you scroll. The sign-in page uses the same background full screen, with a slow zoom, and the form in a card on top. The picture is our own drawing, not a stock image: `frontend/scripts/make_hero_image.py` draws it and gives the same file on every run (`.venv/bin/python frontend/scripts/make_hero_image.py` rewrites `frontend/src/assets/hero-bg.jpg`). The band is dark in both themes, and a navy overlay plus a soft text shadow keep the title readable.
 - **Motion:** pages fade in; tiles and cards enter one after another; numbers count up once; bars grow in; the agent's steps show a spinner while running, a check that pops in when done, and a soft glow on the decision form while it waits for you; toasts slide in with a countdown bar. All of it is CSS or a few lines of script (no animation library) and it switches off when the system setting *reduce motion* is on.
 - **Charts:** one measure per chart (the old monthly chart with two y-axes was split in two), solid hairline grids, thin bars rounded at the data end, and a *Table view* under each chart with the same numbers. Series colours come from a palette checked with a colour-vision validator on both the light card (#ffffff) and the dark card (#0f172a); every check passes, contrast included.
@@ -122,7 +122,7 @@ The default is `LLM_PROVIDER=mock` and it stays that way. To try a real model on
 
 DEMO-CLM-011549 is one of the 24 live arrivals: a ₹8,50,200 cardiac claim at a watchlist hospital, 2.66x the procedure norm.
 
-1. **0:00 Overview.** Sign in. Note the amber *Mock LLM* chip in the top bar (hover it for what it means), the KPI tiles (High risk opens the filtered queue), the two monthly charts, and the model comparison card.
+1. **0:00 Overview.** Sign in. Note the KPI tiles on the dark band (High risk opens the filtered queue), the two monthly charts, and the model comparison card. The agent's text comes from the mock LLM unless `LLM_PROVIDER` in `.env` names a real one; `GET /api/health` shows which is running.
 2. **0:45 Live claims.** Find DEMO-CLM-011549: ▲ High, hybrid 97.5. Click **Replay** on its row.
 3. **1:15 Watch the run.** Steps tick off: score (High, rules 60, ML 0.151), enrich (watchlist hospital, no earlier claims on the policy), doc_check (3 documents; the **bill total 571,500 does not match the claimed 850,200**, one low-confidence field), investigate (risk high, 0.95, refer to SIU, 8 evidence items). It pauses at **Human approval**.
 4. **2:15 Decide.** The submit button stays disabled until you type a comment. Try **Override** to see the action picker, then **Approve** with a comment such as "Bill does not match the claim form".

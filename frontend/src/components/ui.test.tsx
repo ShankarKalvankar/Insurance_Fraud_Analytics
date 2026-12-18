@@ -88,8 +88,8 @@ describe('app shell', () => {
 
   const shell = (path: string) => renderApp(<ThemeProvider><AuthProvider><Layout /></AuthProvider></ThemeProvider>, path)
 
-  it('shows where you are, who is signed in and which LLM runs', async () => {
-    mockFetch([
+  it('shows where you are and who is signed in, and no LLM label', async () => {
+    const calls = mockFetch([
       ['GET', /\/api\/health/, () => ({ llm_provider: 'mock' })],
       ['GET', /\/api\/me$/, () => ({ username: 'analyst' })],
     ])
@@ -97,16 +97,10 @@ describe('app shell', () => {
     const crumb = screen.getByRole('navigation', { name: 'Breadcrumb' })
     expect(crumb).toHaveTextContent('Governance/Model monitor')
     expect(await screen.findByText('analyst')).toBeInTheDocument()
-    expect(await screen.findByText('Mock LLM')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Model monitor' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
-  })
-
-  it('names a real provider instead of the mock warning', async () => {
-    mockFetch([['GET', /\/api\/health/, () => ({ llm_provider: 'ollama' })], ['GET', /\/api\/me$/, () => ({ username: 'analyst' })]])
-    shell('/')
-    expect(await screen.findByText('LLM: ollama')).toBeInTheDocument()
-    expect(screen.queryByText('Mock LLM')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Mock LLM|LLM:/)).not.toBeInTheDocument() // the provider chip was removed from the top bar
+    expect(calls.some((c) => c.url.includes('/api/health'))).toBe(false)
   })
 
   it('opens the menu on small screens and closes it with Esc or a link', async () => {

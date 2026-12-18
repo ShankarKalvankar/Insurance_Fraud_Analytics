@@ -34,25 +34,6 @@ function where(path: string): { group: string; label: string } | null {
   return null
 }
 
-/** Which LLM the backend runs. Mock is shown in amber so nobody mistakes template text for a real model's. */
-function ProviderChip() {
-  const h = useQuery({
-    queryKey: ['health'],
-    queryFn: async () => (await fetch('/api/health')).json() as Promise<{ llm_provider?: string }>,
-    staleTime: 60_000,
-  })
-  const p = h.data?.llm_provider
-  if (!p) return null
-  const mock = p === 'mock'
-  return (
-    <span title={mock ? 'The agent text is generated from templates, not by a real model. Set LLM_PROVIDER in .env to use one.' : `The agent writes with the ${p} provider`}
-      className={`hidden items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset sm:inline-flex ${mock ? 'bg-amber-50 text-amber-800 ring-amber-200' : 'bg-emerald-50 text-emerald-700 ring-emerald-200'}`}>
-      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${mock ? 'bg-amber-500' : 'bg-emerald-500'}`} />
-      {mock ? 'Mock LLM' : `LLM: ${p}`}
-    </span>
-  )
-}
-
 export default function Layout() {
   const { logout } = useAuth()
   const { theme, toggle } = useTheme()
@@ -130,7 +111,6 @@ export default function Layout() {
               </nav>
             )}
             <div className="ml-auto flex items-center gap-2">
-              <ProviderChip />
               <button onClick={toggle} aria-pressed={theme === 'dark'} aria-label={theme === 'dark' ? 'Light theme' : 'Dark theme'}
                 title="Switch between light and dark theme" className="btn btn-icon btn-on-dark">
                 {theme === 'dark' ? <IconSun className="h-[18px] w-[18px] animate-scale-in" /> : <IconMoon className="h-[18px] w-[18px] animate-scale-in" />}
