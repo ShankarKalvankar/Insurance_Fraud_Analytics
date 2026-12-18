@@ -39,7 +39,7 @@ The agent graph: `score -> (cleared? stop) -> enrich -> doc_check -> investigate
 backend/app/{ml,agent,routers,services}   scoring, agent, API
 backend/scripts                           ingest, train, score, metrics, checks (repro, bench, gap analysis, real-LLM check)
 backend/tests                             266 tests (pytest)
-frontend/src                              pages, components, 61 tests (vitest)
+frontend/src                              pages, components, 63 tests (vitest)
 Data/ (input, never written)   var/ (generated, git-ignored)   .env (secrets, git-ignored)
 ```
 
@@ -82,9 +82,33 @@ Other targets: `make test`, `make lint`, `make metrics` (print the tables below)
 
 Uploaded documents have no stored OCR, so with `DOC_READER=stored` they are shown as *not checked*; set `DOC_READER=vision` to read them.
 
-**A provider error never crashes a run.** Any provider failure (HTTP 4xx/5xx, connection refused, timeout, input the model does not support such as an image sent to a text-only model) is caught. A timeout, refused connection, 429 or 5xx is retried once; a 4xx such as *"model does not support multimodal requests"* is not (asking again cannot help). The step is then marked **failed** with the reason, the run continues (doc_check falls back to the stored OCR, report falls back to the template), and because no verdict exists the approval floor sends the claim to a person. Temperature stays 0 on ollama and openai, and the schema checks, evidence check, prompt-injection fencing and approval floor are unchanged. `LLM_TIMEOUT_SECONDS` (default 120) bounds one call.
+**A provider error never crashes a run.** Any provider failure (HTTP 4xx/5xx, connection refused, timeout, input the model does not support such as an image sent to a text-only model) is caught. A timeout, refused connection, 429 or 5xx is retried once; a 4xx such as *"model does not support multimodal requests"* is not (asking again cannot help). The step then records the reason and the run continues: doc_check falls back to the stored OCR, report falls back to the template, and **investigate falls back to the deterministic verdict** (step status `fallback`, with the full reason), so a person is never left with "no verdict" because a model failed. Only if even the deterministic verdict cannot be built is the step `failed`. Temperature stays 0 on ollama and openai, and the schema checks, evidence check, prompt-injection fencing and approval floor are unchanged. `LLM_TIMEOUT_SECONDS` (default 120) bounds one call.
 
 Restart the API after changing `.env`. Set `REDACT_NAMES=true` to replace person names with placeholders before text goes to an external model. Keys live in `.env` only. `make llm-check` runs one investigation with the configured provider next to the mock run and prints, per step, the model and the document reader used, plus latency, tokens, schema failures and what the vision step received (`--text-model`, `--vision-model` and `--doc-reader` override `.env` for one run).
+
+### Running a real model with Ollama through an SSH reverse tunnel
+
+The default is `LLM_PROVIDER=mock` and it stays that way. To try a real model on a server that is too small to run one (this one has 3.7 GB RAM and no GPU), run Ollama on your own computer and let the server reach it through a reverse tunnel. Nothing is installed on the server and no key is involved.
+
+1. **On your computer:** install Ollama, run `ollama pull qwen2.5:3b`, and check it answers on `127.0.0.1:11434`.
+2. **Open the tunnel from your computer** (keep this window open):
+
+   ```
+   ssh -N -R 11434:127.0.0.1:11434 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 <your-user>@<server-host>
+   ```
+
+   - Write **`127.0.0.1`**, not `localhost`, on the computer side: `localhost` can resolve to the IPv6 address `::1`, where Ollama is not listening, and the tunnel then accepts connections but gets no answer.
+   - **`ServerAliveInterval`** sends a keep-alive every 30 s. Without it an idle tunnel is dropped by the network and the server suddenly gets "connection refused" in the middle of a run.
+   - On the server the model then appears at `http://localhost:11434`, which is the default `OLLAMA_BASE_URL`, so nothing needs to change.
+3. **On the server, check it:** `curl http://localhost:11434/api/tags` should list `qwen2.5:3b`. The first call after a pause loads the model and is slow; send one short request to warm it up.
+4. **Run one investigation without touching `.env`:**
+
+   ```
+   LLM_PROVIDER=ollama TEXT_MODEL=qwen2.5:3b DOC_READER=stored .venv/bin/python backend/scripts/real_llm_check.py
+   ```
+
+   It runs the claim once with the mock and once with the model, prints per step the model used, the time, whether the verdict and the report summary were accepted on the first try, after the retry, or fell back (with the full text of every rejected attempt and the reason), and saves the reports under `var/llm_check/` (`mock.md` is the mock run, `ollama-qwen2.5-3b.md` the real one). `DOC_READER=stored` sends no document text or image to the model.
+5. If the tunnel drops, calls fail with "connection refused": the step is marked `fallback` and the run still completes. Reopen the tunnel and run again.
 
 ## 5-minute demo (DEMO-CLM-011549)
 
@@ -95,7 +119,7 @@ DEMO-CLM-011549 is one of the 24 live arrivals: a ₹8,50,200 cardiac claim at a
 3. **1:15 Watch the run.** Steps tick off: score (High, rules 60, ML 0.151), enrich (watchlist hospital, no earlier claims on the policy), doc_check (3 documents; the **bill total 571,500 does not match the claimed 850,200**, one low-confidence field), investigate (risk high, 0.95, refer to SIU, 8 evidence items). It pauses at **Human approval**.
 4. **2:15 Decide.** The submit button stays disabled until you type a comment. Try **Override** to see the action picker, then **Approve** with a comment such as "Bill does not match the claim form".
 5. **3:00 Report.** The run resumes and writes the report (reasons, document check, your decision, final action `refer_to_siu`). Open the claim from the link: facts, rule factors, SHAP-style reasons, and the document viewer with the mismatch highlighted.
-   The report's facts (scores, reasons, document findings, verdict, your decision) come from a template, not from the model. A real model only writes a short "Summary" paragraph, which is checked before it is used: numbers must come from the data, no statement that fraud is proven, nothing about the decision, no headings or lists, and document findings must be mentioned. If it fails the check twice the report is the template alone and the step shows as failed.
+   The report's facts (scores, reasons, document findings, verdict, your decision) come from a template, not from the model. A real model only writes a short "Summary" paragraph, which is checked before it is used: numbers must come from the data, no statement that fraud is proven, nothing about the decision, no headings or lists, and document findings must be mentioned. If it fails the check twice the report is the template alone and the step shows as failed. A real model's verdict text goes through the same kind of check; risk level and action are set by code, and a rejected verdict text falls back to the deterministic one (step status `fallback`).
 6. **3:45 Audit trail.** *Agent runs* shows the node-by-node trace; *Audit* filtered by type "Decisions" shows run start, waiting, your decision and finish; *Alerts* lets you acknowledge.
 7. **4:30 Model monitor.** Metrics for main vs baseline vs rules, PR/ROC curves, the weight grid, and the threshold slider (flagged / precision / recall live). Toggle dark mode.
 
@@ -122,7 +146,7 @@ The **Upload** page (top bar) scores claims that are not in the warehouse, with 
 ### Reading uploaded documents (a limit you should know)
 
 - **With `LLM_PROVIDER=mock` (the default) uploaded documents are NOT read.** They are stored and shown, marked *"Documents uploaded, not checked (mock provider)"* in the panel, in the summary and in the agent trace. (The warehouse demo documents have stored OCR, so the mock can still compare those; uploads have none, and the mock never looks at images.)
-- **To read them for real:** put a key in `.env` (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) or run Ollama with a vision model, set `LLM_PROVIDER=anthropic|openai|ollama`, `DOC_READER=vision` and `VISION_MODEL` (a model that accepts images), and restart the API. New uploads are then checked in the background (patient name, dates, bill total vs the claimed amount; low-confidence reads show as *uncertain*, never as mismatches). Documents uploaded earlier are checked when you press **Investigate**. Run `make llm-check` first for a one-claim trial. This real path is tested with a stand-in vision model only: no real provider has been run yet.
+- **To read them for real:** put a key in `.env` (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) or run Ollama with a vision model, set `LLM_PROVIDER=anthropic|openai|ollama`, `DOC_READER=vision` and `VISION_MODEL` (a model that accepts images), and restart the API. New uploads are then checked in the background (patient name, dates, bill total vs the claimed amount; low-confidence reads show as *uncertain*, never as mismatches). Documents uploaded earlier are checked when you press **Investigate**. Run `make llm-check` first for a one-claim trial. This real vision path is tested with a stand-in vision model only: no real vision model has been run yet (a real *text* model has: see [LLM evaluation](#llm-evaluation-what-a-real-small-model-did)).
 - **Tesseract as a fallback?** Not a light option on this server: Tesseract is a system program (`apt install tesseract-ocr`, needs root) and `pytesseract` is only a wrapper; there is no sudo here. A pure-pip alternative is RapidOCR on the `onnxruntime` that is already installed (about 15 MB of models), but plain OCR gives text, not fields, so the bill total, name and dates would have to be found with patterns, which is less reliable than the vision model. Nothing was installed; say so if you want it.
 
 ## Measured metrics
@@ -220,6 +244,37 @@ Risk bands today (warehouse, 9,347 health claims): **High 580, Medium 420, Low 8
 | Repo hygiene (`backend/tests/test_repo_hygiene.py`) | no `.env`, `Data/`, `var/`, databases or `*.joblib` tracked; ignore rules verified; no key-like strings in tracked files; `.env.example` holds placeholders only |
 | Test suites | backend `pytest backend -q`, frontend `npm test` in `frontend/`; ruff, black, tsc, oxlint and `npm run build` clean |
 
+## LLM evaluation (what a real small model did)
+
+**Read this first: it is one claim (DEMO-CLM-011549), one 3B-parameter model (`qwen2.5:3b` through Ollama), temperature 0, stored OCR, a handful of runs.** It shows what kind of mistakes a small model makes and what the safeguards catch. It says nothing about larger models, other claims or real-world quality. **The default provider remains the mock**; nothing here changes `.env`.
+
+What the model is asked to do: write the investigator's reasons and summary, and one short report summary. What the code does: score, set the risk level and recommended action, render every fact, and check the model's words before they are used.
+
+| Run | Safeguards in place | Verdict | Report summary | Why it was rejected (one line) | Steps total |
+|---|---|---|---|---|---|
+| 1 | none (first look) | accepted as written | accepted as written | not checked; text said "high ML fraud probability", `$571,500`, "fraudulent billing", a raw `0.15093867672289027`; summary left out the 571,500 vs 850,200 bill mismatch | not recorded |
+| 2 | wording check v1 | fell back | accepted after retry | verdict called `policy_number` a mismatch; summary invented the number 278500 (and its accepted retry still called the ML score "low": a gap, closed next) | not recorded |
+| 3 | + "no high/low for the ML score" | accepted after retry | **failed**, template only (two 120 s timeouts) | the accepted verdict text still said "a high ML ranking score" (a gap in the rule, closed afterwards); both summary calls timed out (PC / tunnel slow) | summary step 240 s |
+| 4 | same | fell back | failed, template only | "high ML" in all four attempts | 59.2 s |
+| 5 | + ready-made ML sentence, duplicate reasons removed | accepted after retry | failed, template only | verdict first said "high ML"; summary invented 288500, then was rejected for "low confidence ML" (possibly a false positive of the high/low rule; the rule was narrowed to one clause afterwards) | 131.4 s |
+| 6 | + risk checks, rule narrowed to one clause | fell back | failed, template only | risk "medium" for a High-band claim; summary invented 288,700 twice (the real difference is 278,700) | 62.0 s |
+| 7 | + difference calculated by code, "copy, do not calculate" | fell back | accepted first try | risk "medium" for a High-band claim, then the word "fraudulent" | 54.8 s |
+| 8 | + risk and action set by code; mismatch must be said to differ | **no verdict** (step failed) | accepted after retry | evidence ids pasted with their text; summary never named the bill mismatch; report summary first gave the bill total without saying it differs | 81.8 s |
+| 9 | + a model failure always falls back; evidence listed as `[id] text` | fell back (full verdict from code) | accepted after retry | evidence ids joined into one string; summary never named the bill mismatch; report summary again gave the number without saying it differs | 58.8 s |
+
+"Steps total" is the sum of the step times (score, enrich, doc check, investigate, approve, report); the model calls are almost all of it, 4 to 53 s each. Runs 1 and 2 used the earlier report format. The numbers come from the console output of each run, not from a benchmark: there was no repetition and no second claim.
+
+**Lessons**
+
+- **Small models invent numbers.** Asked for a bill difference, the model wrote 278500 and 288,700 (twice) instead of 278,700. Fix: the code calculates derived numbers, hands them over as ready-made sentences, and every number in the model's text must appear in the facts.
+- **They mis-describe scores.** The ML score is a ranking score, not a probability, yet it was called a "fraud probability", "high" and "low". Fix: a ready-made sentence to copy, and rules that reject "probability" and any level word about it.
+- **They skip the key finding.** Across runs the summary often left out the bill total that did not match the claim, or gave the number without saying it differed. Fix: the text must name each mismatched field (or both figures) and say that it does not match.
+- **Their mistakes change between runs.** Each fix removed one kind of error and a different one appeared next (a wrong risk level, the word "fraudulent", pasted ids, ids joined in a string). No single rule was enough, and every repair that makes the check more forgiving is also a place where a bad answer can slip through, so only one exact-prefix repair was added.
+- **What worked:** the risk level, confidence and recommended action are **set by code** from the band, rules and document findings, and the model never sets them; the model's text is **validated** (numbers, wording, repeats, document mismatches, evidence ids from the catalogue, one retry with the reason); numbers and score sentences are **precomputed**; and a **deterministic fallback** gives a person a complete verdict whenever the model's text is rejected twice or the provider fails. The approval floor is unchanged, so a High-band claim always goes to a person.
+- **What it adds up to:** with this model the verdict text was mostly the deterministic summary (it fell back in 5 of the 9 runs and in a sixth gave no verdict, before the fallback was made universal) and the report summary was accepted in the last three runs (once first try, twice after a retry). The pipeline is safe with a weak model. It does not make a weak model good.
+
+Not measured: larger models, other claims, vision or Tesseract document reading with a real model, prompt-injection resistance of a real model.
+
 ## Known limitations
 
 - **Synthetic data, 192 frauds.** One holdout with 192 frauds: differences of a few points are within noise (see the bootstrap above). Nothing here predicts real-world performance.
@@ -227,7 +282,7 @@ Risk bands today (warehouse, 9,347 health claims): **High 580, Medium 420, Low 8
 - **Different history tables.** The main and baseline models train on different history tables (30k vs 33k rows), so validation metrics are not like-for-like; use the holdout.
 - **Mock OCR / mock vision.** The mock LLM "reads" warehouse documents by returning the stored OCR; it never looks at the images. **Uploaded documents are not read at all with the mock** (they are marked not checked); a real vision provider is needed, and has not been run yet.
 - **Uploads:** an uploaded claim is scored once, when it is validated; the band follows the current thresholds, the scores do not change. Claims on a policy that is not in the warehouse are scored with defaults (marked *limited data*) and have no claim history. Uploads are not in the Claims queue or the overview counts. Dates must be `YYYY-MM-DD`; there is no future-date check.
-- **Real LLM providers are untested here.** No key was available when this was built; the real-provider code path is covered by stand-in model tests and a ready-to-run script (`make llm-check`), but no real investigation has been recorded. Prompt-injection resistance of a real model is unmeasured.
+- **Real LLMs are barely tested.** The only real model run is `qwen2.5:3b` through Ollama on one claim (see [LLM evaluation](#llm-evaluation-what-a-real-small-model-did)). The Anthropic and OpenAI paths, vision and Tesseract reading, and larger models were never run for real (covered by stand-in model tests and `make llm-check`). Prompt-injection resistance of a real model is unmeasured.
 - **Cut-offs are cost-based on assumed costs** (placeholders). The 60% Medium recall target is a choice.
 - **Single analyst, no roles.** One login from `.env`; fine for a demo, not for production.
 - **A run lost after a decision.** If the API dies after you approved but before the report is written, the run is marked failed and must be replayed (a run merely waiting for your decision survives restarts).
