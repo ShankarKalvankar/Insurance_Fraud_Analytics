@@ -1410,3 +1410,79 @@ def test_rejected_text_is_kept_in_the_call_log(client):
     first, second = [c for c in llm.call_log if c["task"] == "investigate"]
     assert not first["ok"] and "fraudulent billing" in first["text"] and first["error"]
     assert second["ok"] and "text" not in second
+
+
+# ------------------------------------------------------------------ derived numbers are calculated by code
+MISMATCH = {"field": "bill_total", "names": ["bill_total", "bill total"], "figures": [571500.0, 850200.0]}
+DIFF_SENTENCE = "Difference between the claimed amount and the bill total: 278,700"
+
+
+def test_the_difference_is_calculated_by_code_with_thousands_separators():
+    from app.agent.report_check import derived_facts
+
+    assert derived_facts([MISMATCH]) == [DIFF_SENTENCE]
+    assert derived_facts([{**MISMATCH, "figures": []}]) == []  # no two figures, nothing to calculate
+    assert derived_facts([{"field": "patient_name", "names": [], "figures": []}]) == []
+
+
+def test_the_precomputed_difference_passes_and_a_wrong_one_is_rejected():
+    from app.agent.report_check import check_narrative, check_verdict, derived_facts
+    from app.agent.schemas import ReportNarrative
+
+    ctx = _ctx(fact_texts=[*derived_facts([MISMATCH])])
+    good = (
+        "The bill total 571,500 vs claimed 850,200 is a gap of 278,700, so the claim is flagged for review."
+    )
+    check_narrative(ReportNarrative(summary=good), ctx)
+    check_verdict(_verdict(summary=good), ctx)
+    bad = good.replace("278,700", "288,700")  # what qwen2.5:3b wrote, twice
+    with pytest.raises(ValueError, match="288700 is not in the facts"):
+        check_narrative(ReportNarrative(summary=bad), ctx)
+    with pytest.raises(ValueError, match="288700 is not in the facts"):
+        check_verdict(_verdict(summary=bad), ctx)
+    # and without the ready-made fact even the right difference is not allowed
+    with pytest.raises(ValueError, match="278700 is not in the facts"):
+        check_narrative(ReportNarrative(summary=good), _ctx())
+
+
+def test_prompts_carry_the_calculated_difference_and_the_copy_only_rule(client):
+    from app.agent.report_check import COPY_ONLY
+
+    class Spy(_InvLLM):
+        def _structured(self, task, schema, system, user, context, images):
+            if task == "report_summary":
+                self.prompts.append(user)
+                return (
+                    schema(
+                        summary="Flagged for review: bill total 571,500 vs claimed 850,200, a gap of 278,700."
+                    ),
+                    self._usage(),
+                )
+            return super()._structured(task, schema, system, user, context, images)
+
+    llm = Spy([GOOD_VERDICT])
+    _steps, _st, _ = _run_graph(llm, "inv-derived")
+    inv, rep = llm.prompts[0], llm.prompts[-1]
+    assert DIFF_SENTENCE in inv and COPY_ONLY in inv
+    assert DIFF_SENTENCE in rep and COPY_ONLY in rep
+    assert "do not add, subtract" in inv.lower()
+
+
+def test_a_summary_with_the_right_difference_is_accepted_in_the_graph(client):
+    llm = _InvLLM(
+        [
+            {
+                **GOOD_VERDICT,
+                "summary": "Flagged for review: bill total 571,500 vs claimed 850,200, a gap of 278,700.",
+            }
+        ]
+    )
+    steps, _st, _ = _run_graph(llm, "inv-derived-ok")
+    assert llm.calls == 1 and steps["investigate"]["status"] == "ok"
+
+
+def test_the_full_fallback_reason_is_kept_in_the_step(client):
+    bad = {**GOOD_VERDICT, "summary": "Flagged for review: the claim is 2.66x the procedure norm."}
+    steps, _, _ = _run_graph(_InvLLM([bad, bad]), "inv-fullreason")
+    msg = steps["investigate"]["summary"]
+    assert "document word alone is not enough" in msg and msg.endswith("used the deterministic summary")

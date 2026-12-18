@@ -61,6 +61,29 @@ def ml_score_text(x) -> str:
     return f"ML ranking score: {None if x is None else round(x, 3)} (a ranking score, not a probability)"
 
 
+def derived_facts(mismatches: list[dict]) -> list[str]:
+    """Ready-made sentences for numbers a model would otherwise work out itself (and often get wrong).
+    Calculated here, rounded, with thousands separators as in the data. These numbers count as facts."""
+    out = []
+    for m in mismatches:
+        if len(m.get("figures", [])) == 2:
+            a, b = m["figures"]
+            if m["field"] == "bill_total":
+                out.append(f"Difference between the claimed amount and the bill total: {abs(a - b):,.0f}")
+            else:
+                label = m["field"].replace("_", " ")
+                out.append(
+                    f"Difference between the claimed value and the document {label}: {abs(a - b):,.0f}"
+                )
+    return out
+
+
+COPY_ONLY = (
+    "Do not add, subtract, multiply or calculate anything: copy only numbers that appear in the facts "
+    "(a difference is given ready-made where one is needed)."
+)
+
+
 def dedupe_reasons(reasons: list[str]) -> list[str]:
     """Drop a reason whose text repeats an earlier one (ignoring case, spacing and a final full stop)."""
     seen, out = set(), []

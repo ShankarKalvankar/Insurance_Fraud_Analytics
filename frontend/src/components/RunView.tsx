@@ -79,7 +79,7 @@ export default function RunView({ runId, onChange }: { runId: string; onChange?:
             <span className="font-medium">{NODE_LABEL[node]}</span>
             <span className="text-slate-600">
               <span className={`mr-2 text-xs font-medium ${STATE_STYLE[state]}`}>{STATE_TEXT[state]}</span>
-              {step?.summary}
+              <StepText text={step?.summary} />
             </span>
             <span className="text-right text-xs tabular-nums text-slate-500">{seconds(step)}</span>
           </li>
@@ -200,5 +200,19 @@ function DecisionForm({ d, onDecided }: { d: RunDetail; onDecided: () => void })
         {busy ? 'Saving…' : 'Submit decision'}
       </button>
     </form>
+  )
+}
+
+const SHORT = 110
+
+/** One line when the text is short; otherwise the start of it with the full text one click away (never cut off). */
+export function StepText({ text }: { text?: string | null }) {
+  if (!text) return null
+  if (text.length <= SHORT) return <>{text}</>
+  return (
+    <details className="inline align-top">
+      <summary className="inline cursor-pointer">{text.slice(0, SHORT).trimEnd()}… <span className="text-xs text-sky-700 underline">show full text</span></summary>
+      <p className="mt-1 whitespace-pre-wrap break-words rounded bg-slate-50 p-2 text-xs text-slate-700" data-testid="step-full-text">{text}</p>
+    </details>
   )
 }

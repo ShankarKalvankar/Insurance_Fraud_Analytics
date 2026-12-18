@@ -5,6 +5,7 @@ import { setToken } from '../lib/api'
 import { jsonRes, mockFetch, renderApp, sse, sseRes } from '../test-utils'
 import AgentPanel from './AgentPanel'
 import MockBanner from './MockBanner'
+import { StepText } from './RunView'
 import Markdown from './Markdown'
 
 const mkStep = (id: number, node: string, status = 'ok', summary = `${node} done`) => ({
@@ -111,5 +112,20 @@ describe('Markdown', () => {
     expect(container.querySelector('strong')?.textContent).toBe('bold')
     expect(container.querySelector('script')).toBeNull()
     expect(screen.getByText('<script>alert(1)</script>')).toBeInTheDocument()
+  })
+})
+
+
+describe('StepText', () => {
+  const reason = 'Fallback: model wording rejected twice (summary: name the mismatched field bill_total or give both figures (571,500 and 850,200): a document word alone is not enough); used the deterministic summary'
+  it('shows a short text as it is', () => {
+    renderApp(<StepText text="Risk high (0.95)" />)
+    expect(screen.getByText('Risk high (0.95)')).toBeInTheDocument()
+    expect(screen.queryByText(/show full text/)).toBeNull()
+  })
+  it('keeps the whole long reason, one click away, never cut off', async () => {
+    renderApp(<StepText text={reason} />)
+    expect(screen.getByText(/show full text/)).toBeInTheDocument()
+    expect(screen.getByTestId('step-full-text')).toHaveTextContent(reason)
   })
 })

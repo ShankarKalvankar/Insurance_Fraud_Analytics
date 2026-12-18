@@ -18,9 +18,11 @@ from . import prompts as P
 from .docs_render import ocr_text, render_pages
 from .llm import BaseLLM, LLMOutputError, LLMProviderError, MockLLM, render_report
 from .report_check import (
+    COPY_ONLY,
     check_narrative,
     check_verdict,
     dedupe_reasons,
+    derived_facts,
     doc_fact_lists,
     ml_score_text,
     round_floats,
@@ -509,7 +511,7 @@ class Nodes:
             "hybrid_score": state.get("hybrid_score"),
             "rule_score": state.get("rule_score"),
             "ml_score": state.get("ml_score"),
-            "fact_texts": [*cat.values(), *cat, *_doc_counts(df)],
+            "fact_texts": [*cat.values(), *cat, *_doc_counts(df), *derived_facts(mism)],
             "doc_uncertain": unc,
         }
         listing = "\n".join(
@@ -518,10 +520,12 @@ class Nodes:
         user = self._prep(
             f"Claim {state['claim_id']}. Band {state.get('risk_band')}, hybrid {state.get('hybrid_score')}, "
             f"rules {state.get('rule_score')}.\n"
-            f"Evidence catalogue (cite ids only from this list):\n{listing}\n\n"
+            f"Evidence catalogue (cite ids only from this list):\n{listing}\n"
+            + "".join(f"Calculated by code, copy as written: {d}\n" for d in derived_facts(mism))
+            + "\n"
             "Return a verdict: risk (low|medium|high), confidence 0-1, reasons, evidence (ids), recommended_action "
             "(clear|request_documents|hold|refer_to_siu) and a short summary. Do not cite anything outside the catalogue. "
-            "Wording rules: copy facts from the list above; do not evaluate or describe any score as high or low; use "
+            f"Wording rules: {COPY_ONLY} Copy facts from the list above; do not evaluate or describe any score as high or low; use "
             "only numbers that appear above, rounded to at most 2 decimals; write no currency symbol; when you "
             f"mention the ML score copy this sentence exactly: \"{ml_score_text(state.get('ml_score'))}\"; say a claim is "
             "flagged or needs review, never that it is fraudulent or that fraud is proven; a low-confidence or "
@@ -549,14 +553,14 @@ class Nodes:
                 # The model's wording failed the check twice: use the deterministic verdict the mock builds from
                 # the same data. The approval floor still applies, so a person decides a High-band claim.
                 fb = MockLLM._investigate(ctx)
-                msg = f"Fallback: model wording rejected twice ({seen['wording'][:120]}); used the deterministic summary"
+                msg = f"Fallback: model wording rejected twice ({seen['wording']}); used the deterministic summary"
                 return {
                     "verdict": fb.model_dump(),
                     "trace": [step_record("investigate", t0, "fallback", msg)],
                 }
             return {
                 "verdict": None,
-                "trace": [step_record("investigate", t0, "failed", f"No valid verdict: {str(e)[:160]}")],
+                "trace": [step_record("investigate", t0, "failed", f"No valid verdict: {str(e)[:400]}")],
             }
         msg = f"Risk {v.risk} ({v.confidence:.2f}), action {v.recommended_action}, {len(v.evidence)} evidence item(s)"
         return {"verdict": v.model_dump(), "trace": [step_record("investigate", t0, "ok", msg, usage)]}
@@ -631,7 +635,7 @@ class Nodes:
             "doc_has_findings": has_doc_findings,
             "doc_mismatches": mism,
             "doc_uncertain": unc,
-            "fact_texts": _doc_counts(df),
+            "fact_texts": [*_doc_counts(df), *derived_facts(mism)],
             "verdict": state.get("verdict"),
             "human_decision": state.get("human_decision"),
             "final_action": state.get("final_action"),
@@ -646,10 +650,13 @@ class Nodes:
             "claim": ctx["claim_summary"],
             "why_flagged": ctx["reason_texts"],
             "document_findings": doc_lines,
+            "calculated_by_code": derived_facts(mism),
         }
         user = self._prep(
             "Write the summary paragraph of a case report: 3 to 5 plain sentences, no headings, no lists, no code "
-            "fences. Use only the facts below; copy numbers exactly or round them to at most 2 decimals. Say the "
+            "fences. Use only the facts below; copy numbers exactly or round them to at most 2 decimals. "
+            + COPY_ONLY
+            + " Say the "
             "claim is flagged for review; never say fraud is proven or certain, and never write 'fraudulent'. Copy the "
             "facts; do not evaluate or describe any score as high or low. Write no currency symbol. When you mention "
             f"the ML score copy this sentence exactly: \"{ml_score_text(ctx['ml_score'])}\". Do "
@@ -690,7 +697,7 @@ class Nodes:
                         "report",
                         t0,
                         "failed",
-                        f"LLM summary failed ({type(e).__name__}); used the template",
+                        f"LLM summary failed ({type(e).__name__}: {str(e)[:400]}); used the template",
                     )
                 ],
             }
