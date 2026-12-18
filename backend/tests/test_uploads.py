@@ -8,6 +8,7 @@ import os
 import time
 import zipfile
 from datetime import date, datetime
+from typing import ClassVar
 
 import duckdb
 import pymupdf
@@ -1273,3 +1274,198 @@ def test_a_run_without_a_report_cannot_be_sent(client):
     if run["status"] == "waiting_for_approval":
         assert client.post(f"/api/runs/{run['run_id']}/handoffs", json={"to": "SIU"}).status_code == 409
         assert client.get(f"/api/runs/{run['run_id']}/report.pdf").status_code == 404
+
+
+# ------------------------------------------------------------------------------------------------ case report by email
+class FakeSMTP:
+    """Stands in for smtplib.SMTP: records what would have been sent. No network."""
+
+    sent: ClassVar[list] = []
+    fail_with: ClassVar[Exception | None] = None
+
+    def __init__(self, host, port, timeout=None, **kw):
+        self.host, self.port, self.calls = host, port, []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def starttls(self, context=None):
+        self.calls.append("starttls")
+
+    def login(self, user, password):
+        self.calls.append(("login", user))
+        if FakeSMTP.fail_with:
+            raise FakeSMTP.fail_with
+
+    def send_message(self, msg):
+        FakeSMTP.sent.append((self.host, self.port, list(self.calls), msg))
+
+
+@pytest.fixture
+def smtp(monkeypatch):
+    from app.services import email_service as ES
+
+    FakeSMTP.sent, FakeSMTP.fail_with = [], None
+    cfg = get_settings().model_copy(
+        update={
+            "smtp_host": "smtp.test.example",
+            "smtp_port": 587,
+            "smtp_security": "starttls",
+            "smtp_username": "reports-bot",
+            "smtp_password": "s3cret-pw-test",
+            "smtp_from": "fraud-reports@test.example",
+            "smtp_allowed_domains": "",
+        }
+    )
+    monkeypatch.setattr(ES, "get_settings", lambda: cfg)
+    monkeypatch.setattr(ES.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(ES.smtplib, "SMTP_SSL", FakeSMTP)
+    return cfg
+
+
+def test_email_is_off_until_smtp_is_set(client, finished_run, monkeypatch):
+    from app.services import email_service as ES
+
+    # pinned to empty SMTP settings, so this test never sends real mail even when .env has SMTP set
+    off = get_settings().model_copy(update={"smtp_host": "", "smtp_from": ""})
+    monkeypatch.setattr(ES, "get_settings", lambda: off)
+    monkeypatch.setattr(ES.smtplib, "SMTP", None)
+    monkeypatch.setattr(ES.smtplib, "SMTP_SSL", None)
+    st = client.get("/api/reports/email-status").json()
+    assert st["configured"] is False and set(st["missing"]) == {"SMTP_HOST", "SMTP_FROM"}
+    r = client.post(f"/api/runs/{finished_run['run_id']}/email", json={"to": ["a@test.example"]})
+    assert r.status_code == 503 and "SMTP_HOST" in r.json()["detail"] and ".env" in r.json()["detail"]
+
+
+def test_email_sends_the_pdf_and_is_recorded(client, finished_run, smtp):
+    import pymupdf
+
+    rid = finished_run["run_id"]
+    st = client.get("/api/reports/email-status").json()
+    assert st["configured"] is True and st["from"] == "fraud-reports@test.example"
+    assert "s3cret-pw-test" not in json.dumps(st) and "reports-bot" not in json.dumps(st)
+    r = client.post(
+        f"/api/runs/{rid}/email",
+        json={
+            "to": ["Reviewer@Test.Example", "siu@test.example", "siu@test.example"],
+            "note": "Please look\nat line 3",
+        },
+    )
+    assert r.status_code == 201, r.text
+    h = r.json()
+    assert h["channel"] == "email" and h["sent_to"] == "Reviewer@test.example, siu@test.example"
+    ((host, port, calls, msg),) = FakeSMTP.sent
+    assert (host, port) == ("smtp.test.example", 587) and calls == ["starttls", ("login", "reports-bot")]
+    assert (
+        msg["To"] == "Reviewer@test.example, siu@test.example" and msg["From"] == "fraud-reports@test.example"
+    )
+    assert msg["Subject"] == f"Case report REP-1 ({rid})"
+    body = msg.get_body(("plain",)).get_content()
+    assert "Please look\nat line 3" in body and "a person decides" in body
+    (att,) = list(msg.iter_attachments())
+    assert att.get_filename() == f"case_report_REP-1_{rid}.pdf"
+    pdf = att.get_content()
+    assert (
+        pdf[:5] == b"%PDF-" and "Case report: REP-1" in pymupdf.open(stream=pdf, filetype="pdf")[0].get_text()
+    )
+    # recorded on the run, the claim timeline, the sent list and the audit log
+    assert any(
+        x["id"] == h["id"] and x["channel"] == "email"
+        for x in client.get(f"/api/runs/{rid}/handoffs").json()["items"]
+    )
+    ev = client.get("/api/claims/REP-1/events").json()
+    assert any(e["status"].startswith("Report emailed to Reviewer@test.example") for e in ev)
+    audit = client.get("/api/audit", params={"claim_id": "REP-1"}).json()["items"]
+    a = next(a for a in audit if a["action"] == "report.email")
+    assert a["after"]["to"] == ["Reviewer@test.example", "siu@test.example"]
+    assert "s3cret-pw-test" not in json.dumps(audit)
+
+
+@pytest.mark.parametrize(
+    "to",
+    [
+        ["not-an-email"],
+        ["a@test.example\nBcc: spy@evil.example"],
+        ["Name <a@test.example>"],
+        ["a@test.example, b@test.example"],
+        [f"u{i}@test.example" for i in range(6)],
+        ["   "],
+    ],
+)
+def test_email_refuses_bad_addresses_and_sends_nothing(client, finished_run, smtp, to):
+    r = client.post(f"/api/runs/{finished_run['run_id']}/email", json={"to": to})
+    assert r.status_code == 422, r.text
+    assert FakeSMTP.sent == []
+
+
+def test_email_only_to_allowed_domains(client, finished_run, smtp, monkeypatch):
+    from app.services import email_service as ES
+
+    cfg = smtp.model_copy(update={"smtp_allowed_domains": "test.example, other.example"})
+    monkeypatch.setattr(ES, "get_settings", lambda: cfg)
+    assert client.get("/api/reports/email-status").json()["allowed_domains"] == [
+        "test.example",
+        "other.example",
+    ]
+    r = client.post(f"/api/runs/{finished_run['run_id']}/email", json={"to": ["a@gmail.example"]})
+    assert r.status_code == 422 and "test.example" in r.json()["detail"] and FakeSMTP.sent == []
+    assert (
+        client.post(f"/api/runs/{finished_run['run_id']}/email", json={"to": ["a@other.example"]}).status_code
+        == 201
+    )
+
+
+def test_a_failed_email_says_why_records_nothing_and_never_shows_the_password(client, finished_run, smtp):
+    import smtplib
+
+    rid = finished_run["run_id"]
+    before = len(client.get(f"/api/runs/{rid}/handoffs").json()["items"])
+    FakeSMTP.fail_with = smtplib.SMTPAuthenticationError(535, b"5.7.8 Bad credentials")
+    r = client.post(f"/api/runs/{rid}/email", json={"to": ["a@test.example"]})
+    assert r.status_code == 502 and "SMTP_USERNAME" in r.json()["detail"] and "s3cret" not in r.text
+    FakeSMTP.fail_with = OSError("connection refused")
+    r = client.post(f"/api/runs/{rid}/email", json={"to": ["a@test.example"]})
+    assert r.status_code == 502 and "SMTP_HOST" in r.json()["detail"]
+    assert len(client.get(f"/api/runs/{rid}/handoffs").json()["items"]) == before
+
+
+def test_email_needs_a_report_and_the_login(client, smtp):
+    from app.main import create_app
+
+    with TestClient(create_app()) as anon:
+        assert anon.post("/api/runs/RUN-X/email", json={"to": ["a@test.example"]}).status_code == 401
+        assert anon.get("/api/reports/email-status").status_code == 401
+    single(client, "REP-NOREPORT", [], claim_amount="850200")
+    run = client.post("/api/claims/REP-NOREPORT/investigate").json()
+    run = wait_run(client, run["run_id"], ("waiting_for_approval", "completed", "failed"))
+    if run["status"] == "waiting_for_approval":
+        r = client.post(f"/api/runs/{run['run_id']}/email", json={"to": ["a@test.example"]})
+        assert r.status_code == 409 and FakeSMTP.sent == []
+
+
+def test_new_columns_are_added_to_an_old_database(tmp_path):
+    from sqlalchemy import create_engine, inspect, text
+
+    from app.db import add_missing_columns
+    from app.models_sql import Base
+
+    eng = create_engine(f"sqlite:///{tmp_path / 'old.sqlite'}")
+    with eng.begin() as c:  # report_handoffs as it was before the email option
+        c.execute(
+            text(
+                "CREATE TABLE report_handoffs (id INTEGER PRIMARY KEY, run_id VARCHAR, claim_id VARCHAR, "
+                "sent_to VARCHAR, note TEXT, sent_by VARCHAR, sent_at DATETIME)"
+            )
+        )
+        c.execute(
+            text("INSERT INTO report_handoffs VALUES (1, 'R', 'C', 'SIU', '', 'a', '2026-12-18 09:00:00')")
+        )
+    Base.metadata.create_all(eng)
+    assert add_missing_columns(eng, Base.metadata) == ["report_handoffs.channel"]
+    assert "channel" in {c["name"] for c in inspect(eng).get_columns("report_handoffs")}
+    assert add_missing_columns(eng, Base.metadata) == []  # second start: nothing to do
+    with eng.begin() as c:
+        assert c.execute(text("SELECT sent_to, channel FROM report_handoffs")).one() == ("SIU", None)

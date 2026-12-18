@@ -311,9 +311,17 @@ export interface ReportHandoff {
   run_id: string
   claim_id: string
   sent_to: string
+  channel: 'app' | 'email'
   note: string
   sent_by: string
   sent_at: string
+}
+export interface EmailStatus {
+  configured: boolean
+  missing: string[]
+  from: string | null
+  allowed_domains: string[]
+  max_recipients: number
 }
 export interface UploadSummary {
   upload_id: string

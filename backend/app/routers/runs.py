@@ -16,6 +16,7 @@ from ..db import sqlite_session
 from ..deps import current_user, get_duck, get_session
 from ..models_sql import AgentRun, Decision, RunStep
 from ..services import claims_service as cs
+from ..services import email_service as ES
 from ..services import report_service as RS
 from ..services import settings_service as settings_svc
 from ..services.audit_service import audit
@@ -269,6 +270,34 @@ def send_report(run_id: str, body: SendReport, session=Depends(get_session), use
         h = RS.send(session, user, r, body.to, body.note)
     except LookupError as e:
         raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return RS.handoff_dict(h)
+
+
+class EmailReport(BaseModel):
+    to: list[str] = Field(min_length=1, max_length=ES.MAX_RECIPIENTS)
+    note: str = Field("", max_length=1000)
+
+
+@router.get("/reports/email-status")
+def email_status():
+    """Whether email is set up (never returns the SMTP username or password)."""
+    return ES.status()
+
+
+@router.post("/runs/{run_id}/email", status_code=201)
+def email_report(run_id: str, body: EmailReport, session=Depends(get_session), user=Depends(current_user)):
+    """Email the case report as a PDF through the SMTP server in .env. Recorded on the claim and in the audit log."""
+    r = _get_run(session, run_id)
+    try:
+        h = RS.email(session, user, r, body.to, body.note)
+    except LookupError as e:
+        raise HTTPException(409, str(e)) from e
+    except ES.EmailNotConfigured as e:
+        raise HTTPException(503, str(e)) from e
+    except ES.EmailFailed as e:
+        raise HTTPException(502, str(e)) from e
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
     return RS.handoff_dict(h)

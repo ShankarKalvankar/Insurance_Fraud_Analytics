@@ -21,7 +21,7 @@ function SentReports() {
         <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-              <tr><th className="px-3 py-2">Sent</th><th>Claim</th><th>Run</th><th>To</th><th>By</th><th className="pr-3">Note</th></tr>
+              <tr><th className="px-3 py-2">Sent</th><th>Claim</th><th>Run</th><th>How</th><th>To</th><th>By</th><th className="pr-3">Note</th></tr>
             </thead>
             <tbody>
               {q.data.items.map((h) => (
@@ -29,6 +29,7 @@ function SentReports() {
                   <td className="px-3 py-2 tabular-nums whitespace-nowrap">{dateTime(h.sent_at)}</td>
                   <td><Link className="hover:underline" to={`/claims/${h.claim_id}`}>{h.claim_id}</Link></td>
                   <td><Link className="text-sky-800 hover:underline" to={`/runs/${h.run_id}`}>{h.run_id}</Link></td>
+                  <td>{h.channel === 'email' ? '✉ Email' : 'In app'}</td>
                   <td>{h.sent_to}</td>
                   <td>{h.sent_by}</td>
                   <td className="pr-3 text-slate-600">{h.note || '—'}</td>

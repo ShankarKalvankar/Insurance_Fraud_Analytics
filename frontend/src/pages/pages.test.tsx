@@ -68,13 +68,14 @@ describe('Agent runs', () => {
   it('lists the reports sent inside the app', async () => {
     mockFetch([
       ['GET', /\/api\/runs/, () => ({ items: [], total: 0, page: 1, page_size: 25 })],
-      ['GET', /\/api\/reports\/sent/, () => ({ items: [{ id: 1, run_id: 'RUN-A', claim_id: 'C1', sent_to: 'SIU (Special Investigations Unit)', note: 'urgent', sent_by: 'analyst', sent_at: '2026-12-18T09:00:00' }] })],
+      ['GET', /\/api\/reports\/sent/, () => ({ items: [{ id: 1, run_id: 'RUN-A', claim_id: 'C1', sent_to: 'SIU (Special Investigations Unit)', channel: 'app', note: 'urgent', sent_by: 'analyst', sent_at: '2026-12-18T09:00:00' }] })],
     ])
     renderApp(<Runs />)
     const sec = await screen.findByRole('region', { name: 'Sent reports' })
     expect(await within(sec).findByText('SIU (Special Investigations Unit)')).toBeInTheDocument()
     expect(within(sec).getByRole('link', { name: 'RUN-A' })).toHaveAttribute('href', '/runs/RUN-A')
     expect(within(sec).getByText('urgent')).toBeInTheDocument()
+    expect(within(sec).getByText('In app')).toBeInTheDocument()
   })
   it('has an empty state', async () => {
     mockFetch([['GET', /\/api\/runs/, () => ({ items: [], total: 0, page: 1, page_size: 25 })]])

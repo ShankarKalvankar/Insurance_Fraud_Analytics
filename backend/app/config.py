@@ -50,6 +50,16 @@ class Settings(BaseSettings):
     jwt_hours: int = 12
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
+    # Email for case reports (optional). Empty SMTP_HOST or SMTP_FROM = email is off; the app still sends inside the app.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_security: str = "starttls"  # starttls | ssl | none
+    smtp_username: str = ""  # keys/passwords live in .env only
+    smtp_password: str = ""
+    smtp_from: str = ""  # the From address, e.g. fraud-reports@your-company.example
+    smtp_allowed_domains: str = ""  # comma list, e.g. your-company.example; empty = any domain
+    smtp_timeout_seconds: float = 20.0
+
     @property
     def doc_reader_mode(self) -> str:
         """stored | tesseract | vision. The mock provider never reads images, so it always uses the stored OCR."""

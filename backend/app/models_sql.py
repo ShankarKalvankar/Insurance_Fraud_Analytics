@@ -53,13 +53,14 @@ class Decision(Base):  # used from Phase 4
 
 
 class ReportHandoff(Base):
-    """A case report sent to a person or team inside the app (no email). Also written to the audit log."""
+    """A case report sent to a person or team: inside the app, or by email (`channel`). Also in the audit log."""
 
     __tablename__ = "report_handoffs"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     run_id: Mapped[str] = mapped_column(String, index=True)
     claim_id: Mapped[str] = mapped_column(String, index=True)
     sent_to: Mapped[str] = mapped_column(String)
+    channel: Mapped[str | None] = mapped_column(String, nullable=True, default="app")  # app | email
     note: Mapped[str] = mapped_column(Text, default="")
     sent_by: Mapped[str] = mapped_column(String)
     sent_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)

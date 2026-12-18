@@ -38,8 +38,8 @@ The agent graph: `score -> (cleared? stop) -> enrich -> doc_check -> investigate
 ```
 backend/app/{ml,agent,routers,services}   scoring, agent, API
 backend/scripts                           ingest, train, score, metrics, checks (repro, bench, gap analysis, real-LLM check)
-backend/tests                             266 tests (pytest)
-frontend/src                              pages, components, 63 tests (vitest)
+backend/tests                             291 tests (pytest)
+frontend/src                              pages, components, 74 tests (vitest)
 Data/ (input, never written)   var/ (generated, git-ignored)   .env (secrets, git-ignored)
 ```
 
@@ -132,16 +132,37 @@ The **Upload** page (top bar) scores claims that are not in the warehouse, with 
 - **Batch:** a CSV or XLSX (up to 5 MB and 5,000 rows). Download the *Template*, or try the *Sample file* (7 claims built from live arrivals, new ids, dates moved 30 days forward) and the *Sample with mistakes* (6 deliberate errors). Every bad row is reported as *row, column, reason* (row 1 is the header); the valid rows are accepted and saved. **Download the rejected rows** gives you just the failed rows with their reasons: fix them and upload that file again.
 - **Single claim:** the same fields as a form, plus up to 5 documents (PDF, PNG, JPG, 10 MB each: itemized bill, discharge summary, diagnostic report). Documents can also be added later from the side panel.
 - **Status:** Uploaded, Validated, Scored, Investigated, Decision, with counts, and a history of past uploads (accepted, rejected, High/Medium/Low, limited data). Results can be downloaded as CSV.
+- **Why this band:** every row says in a line or three why the claim got its band. High/Medium: the top reasons it was flagged. Low: the hybrid score against the Medium cut-off, whether any rule fired, and what lowered the score. Worked out from the stored rule factors and model drivers, no LLM. The CSV download has the same text in a `why_flagged` column.
+- **Low claims are not investigated:** the claim shows *Why it is Low* instead of an Investigate button, and `POST /api/claims/<id>/investigate` refuses a Low claim (409, with the score and the cut-off). This holds for warehouse claims too. The live replay still runs Low arrivals through the agent, which clears them at the score step.
+- **Delete an upload:** *Delete* in the history (with Confirm / Cancel) removes the upload, its claims, documents, stored files and agent runs. It is refused while the upload is being scored, while an investigation runs, or once a person has recorded a decision on one of its claims (decisions are kept for the audit trail). Audited as `upload.delete`.
 - **Storage:** uploads live only in the app's SQLite (`uploads`, `uploaded_claims`, `uploaded_documents`) and in `var/uploads/<upload id>/<random name>`. They are **never written to the warehouse or the answer key**, and they do not appear in the Claims queue (the Upload page is where they live; their detail opens from there and `/claims/<id>` works for them).
 - **Same pipeline.** Scoring an uploaded copy of a warehouse claim gives exactly the same ML probability, rule score and SHAP reasons (a test uploads 150 copies and compares them to the stored scores; difference 0.0). History features look at the warehouse, the live feed and **earlier uploads**: prior claims in 180 days, *same policy and procedure within 14 days*, and the high-risk-doctor group. So an upload that repeats an existing claim is, correctly, flagged as a duplicate of it.
 - **Unknown policy = "limited data".** If the policy is not in the warehouse nothing is guessed silently. Policy age, patient age and sum insured use the **median of the 30,000 training claims** (1,727 days, 51 years, 500,000) unless you give `policy_start_date`, `claimant_dob` and `sum_insured` in the row; the claim stays marked *limited data* (it has no claim history) with the reasons listed. A missing or unrecognised doctor is marked the same way (the ring-doctor feature is 0). For a known policy the warehouse values win over what you typed.
 - **Explanations:** SHAP reasons, rule factors, expected amount range vs claimed (severity model), and a short summary with **Why flagged** and **What to check next**. The facts and checks are computed from the claim state; the LLM (mock by default) only words them. The summary is created when a claim is first opened and cached.
 - **Investigate:** the same LangGraph agent, with the same approval floor (High always waits for a person), audit rows, and read-only tools that also see earlier uploads.
 - **Side panel:** click a row in the upload results or the Claims queue (or press Enter on it): band (shape and text), scores, summary, rule and SHAP factors, documents with mismatches, timeline, and Investigate / Approve / Reject / Override (a comment is required). Esc closes it; the *Open the full claim page* link is inside.
+- **Case report:** once a run has finished, its report stays with the claim (rows show *📄 Report*). In the panel it is closed until you press **View report**; **Download PDF** gives an A4 PDF (drawn with PyMuPDF, which was already installed; all report text is escaped, so text from a document cannot add markup); **Send** sends it *inside the app* (to SIU, a reviewer, a team lead or a name you type) or *by email* (below). Every send is shown under the report, on the claim timeline, under *Sent reports* on the Agent runs page, and in the audit log (`report.send`, `report.email`; downloads as `report.download`).
 
 **Try it:** `make dev`, sign in, **Upload** → click **Sample file** (it downloads `upload_sample_claims.csv`) → choose that file → **Upload and score** (about a second) → click a ▲ High row (UPL-SAMPLE-002) → read the summary → **Investigate** → wait for *Waiting for your decision* → write a comment → **Approve**. Then upload *Sample with mistakes*, download the rejected rows, fix them and upload again.
 
 **Safety limits:** only `.csv`, `.xlsx`, `.pdf`, `.png`, `.jpg` (checked by file content, not just the extension; a renamed executable, image-as-CSV, damaged or macro workbook is refused); 5 MB per spreadsheet, 10 MB per document, 5,000 rows, 5 documents per claim (the request body is counted while it streams, so a huge upload is cut off early); files are stored under random server-side names and served only by id from the database, never by path; nothing in a file is executed; XLSX formula cells are refused and every export neutralises cells starting with `=`, `+`, `-` or `@`; text from files and OCR is untrusted and fenced before it reaches a prompt.
+
+### Sending case reports by email
+
+Email is **off** until you set it up; the Send form then says so and the in-app send still works. To turn it on, add your mail server to `.env` (never to git) and restart the API (`./start.sh stop && ./start.sh`):
+
+    SMTP_HOST=smtp.your-company.example
+    SMTP_PORT=587              # 465 with SMTP_SECURITY=ssl
+    SMTP_SECURITY=starttls     # starttls | ssl | none
+    SMTP_USERNAME=<mail account>
+    SMTP_PASSWORD=<its password or app password>
+    SMTP_FROM=fraud-reports@your-company.example
+    SMTP_ALLOWED_DOMAINS=your-company.example   # recommended: only these recipient domains
+
+- The email has a short plain-text body (your note, the claim and run ids, "a person decides") and the report as a PDF attachment. Up to 5 plain addresses per send; names, line breaks or separators inside an address are refused, so no extra headers can be added.
+- The report holds claim details and names. `SMTP_ALLOWED_DOMAINS` keeps it inside your organisation; leave it empty only if any domain is acceptable.
+- The SMTP username and password never leave the server: not in API answers, error messages or the audit log. A failed send says what to check (login, host/port/security, or a refused address) and records nothing.
+- **Tested with a stand-in SMTP server only** (the tests check the message, the attachment, the refusals and that nothing real is sent). No email has been sent to a real mail server from this app yet: send yourself one first after setting it up.
 
 ### Reading uploaded documents (a limit you should know)
 

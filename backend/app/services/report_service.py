@@ -1,4 +1,4 @@
-"""Case reports: render the stored Markdown report as a PDF, and send it to a person or team inside the app.
+"""Case reports: render the stored Markdown report as a PDF, and send it inside the app or by email.
 
 The report text can contain words that came from uploaded documents, so every piece of text is HTML-escaped before it
 is laid out; nothing in it is interpreted as markup. PDFs are drawn with PyMuPDF (already a dependency).
@@ -12,6 +12,7 @@ import pymupdf
 from sqlalchemy import select
 
 from ..models_sql import AgentRun, ReportHandoff
+from . import email_service as ES
 from .audit_service import audit
 
 # who a report can go to (the analyst may also type another name)
@@ -91,7 +92,10 @@ def report_pdf(run: AgentRun) -> bytes:
     return buf.getvalue()
 
 
-def clean(text: str, limit: int) -> str:
+def clean(text: str, limit: int, keep_lines: bool = False) -> str:
+    """Control characters become spaces. With keep_lines, line breaks survive (for an email note's body)."""
+    if keep_lines:
+        return "\n".join(_CTRL.sub(" ", x).rstrip() for x in (text or "").splitlines()).strip()[:limit]
     return _CTRL.sub(" ", text or "").strip()[:limit]
 
 
@@ -101,6 +105,7 @@ def handoff_dict(h: ReportHandoff) -> dict:
         "run_id": h.run_id,
         "claim_id": h.claim_id,
         "sent_to": h.sent_to,
+        "channel": h.channel or "app",
         "note": h.note,
         "sent_by": h.sent_by,
         "sent_at": h.sent_at.isoformat(timespec="seconds"),
@@ -129,6 +134,39 @@ def send(session, user: str, run: AgentRun, to: str, note: str) -> ReportHandoff
     return h
 
 
+def email(session, user: str, run: AgentRun, to: list[str], note: str) -> ReportHandoff:
+    """Email the report as a PDF, then record it like an in-app send (channel 'email') and audit it.
+
+    Raises LookupError (no report), ValueError (bad addresses), ES.EmailNotConfigured, ES.EmailFailed. Nothing is
+    recorded when sending fails."""
+    if not run.report:
+        raise LookupError("This run has no report yet")
+    ES.require_configured()
+    to = ES.check_recipients(to)
+    note = clean(note, 1000, keep_lines=True)
+    ES.send(run, to, note, user, report_pdf(run))
+    h = ReportHandoff(
+        run_id=run.run_id,
+        claim_id=run.claim_id,
+        sent_to=", ".join(to),
+        channel="email",
+        note=note,
+        sent_by=user,
+    )
+    session.add(h)
+    session.commit()
+    audit(
+        session,
+        user,
+        "report.email",
+        "agent_run",
+        run.run_id,
+        run.claim_id,
+        after={"to": to, "note": note},
+    )
+    return h
+
+
 def handoffs(session, run_id: str | None = None, claim_id: str | None = None, limit: int = 100) -> list[dict]:
     q = select(ReportHandoff)
     if run_id:
@@ -142,7 +180,11 @@ def timeline_events(session, claim_id: str) -> list[dict]:
     return [
         {
             "event_id": f"handoff-{h['id']}",
-            "status": f"Report sent to {h['sent_to']} by {h['sent_by']}",
+            "status": (
+                f"Report emailed to {h['sent_to']} by {h['sent_by']}"
+                if h["channel"] == "email"
+                else f"Report sent to {h['sent_to']} by {h['sent_by']}"
+            ),
             "event_ts": h["sent_at"],
             "approved_amount": None,
             "source_system": "analyst",

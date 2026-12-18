@@ -98,10 +98,11 @@ describe('Case report card', () => {
     let sent: unknown[] = []
     const calls = mockFetch([
       ['GET', /\/api\/reports\/recipients/, () => ({ recipients: ['SIU (Special Investigations Unit)', 'Medical reviewer'] })],
+      ['GET', /\/api\/reports\/email-status/, () => ({ configured: false, missing: ['SMTP_HOST'], from: null, allowed_domains: [], max_recipients: 5 })],
       ['GET', /\/api\/runs\/RUN-1\/handoffs/, () => ({ items: sent })],
       ['GET', /\/api\/runs\/RUN-1\/report\.pdf/, () => new Response('%PDF-1.7', { status: 200, headers: { 'Content-Type': 'application/pdf' } })],
       ['POST', /\/api\/runs\/RUN-1\/handoffs/, (c) => {
-        sent = [{ id: 1, run_id: 'RUN-1', claim_id: 'C1', sent_to: (c.body as { to: string }).to, note: 'please review', sent_by: 'analyst', sent_at: '2026-12-18T09:00:00' }]
+        sent = [{ id: 1, run_id: 'RUN-1', claim_id: 'C1', sent_to: (c.body as { to: string }).to, channel: 'app', note: 'please review', sent_by: 'analyst', sent_at: '2026-12-18T09:00:00' }]
         return sent[0]
       }],
     ])
@@ -133,6 +134,7 @@ describe('Case report card', () => {
   it('can send to someone not on the list', async () => {
     const calls = mockFetch([
       ['GET', /\/api\/reports\/recipients/, () => ({ recipients: ['Team lead'] })],
+      ['GET', /\/api\/reports\/email-status/, () => ({ configured: false, missing: ['SMTP_HOST'], from: null, allowed_domains: [], max_recipients: 5 })],
       ['GET', /\/api\/runs\/RUN-1\/handoffs/, () => ({ items: [] })],
       ['POST', /\/api\/runs\/RUN-1\/handoffs/, () => ({ id: 2 })],
     ])
@@ -143,6 +145,70 @@ describe('Case report card', () => {
     await userEvent.type(within(form).getByLabelText('Name or team'), 'Priya (claims QA)')
     await userEvent.click(within(form).getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(calls.find((x) => x.method === 'POST')?.body).toEqual({ to: 'Priya (claims QA)', note: '' }))
+  })
+})
+
+describe('Case report by email', () => {
+  const REPORT = '# Case report: C1'
+  const status = (configured: boolean) => ({ configured, missing: configured ? [] : ['SMTP_HOST', 'SMTP_FROM'], from: configured ? 'fraud-reports@co.example' : null, allowed_domains: configured ? ['co.example'] : [], max_recipients: 5 })
+
+  it('emails the report to the typed addresses and lists it as emailed', async () => {
+    let sent: unknown[] = []
+    const calls = mockFetch([
+      ['GET', /\/api\/reports\/recipients/, () => ({ recipients: ['Team lead'] })],
+      ['GET', /\/api\/reports\/email-status/, () => status(true)],
+      ['GET', /\/api\/runs\/RUN-1\/handoffs/, () => ({ items: sent })],
+      ['POST', /\/api\/runs\/RUN-1\/email/, (c) => {
+        sent = [{ id: 3, run_id: 'RUN-1', claim_id: 'C1', sent_to: (c.body as { to: string[] }).to.join(', '), channel: 'email', note: '', sent_by: 'analyst', sent_at: '2026-12-18T09:00:00' }]
+        return sent[0]
+      }],
+    ])
+    renderApp(<ReportCard runId="RUN-1" claimId="C1" report={REPORT} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const form = screen.getByRole('form', { name: 'Send report' })
+    await userEvent.click(within(form).getByLabelText('By email'))
+    const input = await within(form).findByLabelText('Email addresses')
+    expect(within(form).getByText(/Only co.example addresses/)).toBeInTheDocument()
+    expect(within(form).getByText(/send it only to people allowed to see them/)).toBeInTheDocument()
+    const submit = within(form).getByRole('button', { name: 'Send email' })
+    expect(submit).toBeDisabled()
+    await userEvent.type(input, 'a@co.example, b@co.example')
+    await userEvent.click(submit)
+    await waitFor(() => expect(calls.find((x) => x.method === 'POST')?.url).toBe('/api/runs/RUN-1/email'))
+    expect(calls.find((x) => x.method === 'POST')!.body).toEqual({ to: ['a@co.example', 'b@co.example'], note: '' })
+    expect(await screen.findByText(/Emailed to/)).toBeInTheDocument()
+    expect(calls.some((x) => x.method === 'POST' && /handoffs/.test(x.url))).toBe(false)
+  })
+
+  it('says email is not set up and cannot send it; a refusal from the server is shown', async () => {
+    mockFetch([
+      ['GET', /\/api\/reports\/recipients/, () => ({ recipients: [] })],
+      ['GET', /\/api\/reports\/email-status/, () => status(false)],
+      ['GET', /\/api\/runs\/RUN-1\/handoffs/, () => ({ items: [] })],
+    ])
+    renderApp(<ReportCard runId="RUN-1" claimId="C1" report={REPORT} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const form = screen.getByRole('form', { name: 'Send report' })
+    await userEvent.click(within(form).getByLabelText('By email'))
+    expect(await within(form).findByText(/Email is not set up on the server yet. Add SMTP_HOST and SMTP_FROM/)).toBeInTheDocument()
+    expect(within(form).queryByLabelText('Email addresses')).not.toBeInTheDocument()
+    expect(within(form).getByRole('button', { name: 'Send email' })).toBeDisabled()
+  })
+
+  it('shows the server reason when an address is refused', async () => {
+    mockFetch([
+      ['GET', /\/api\/reports\/recipients/, () => ({ recipients: [] })],
+      ['GET', /\/api\/reports\/email-status/, () => status(true)],
+      ['GET', /\/api\/runs\/RUN-1\/handoffs/, () => ({ items: [] })],
+      ['POST', /\/api\/runs\/RUN-1\/email/, () => jsonRes({ detail: 'Email can only go to co.example addresses (not x@gmail.example)' }, 422)],
+    ])
+    renderApp(<ReportCard runId="RUN-1" claimId="C1" report={REPORT} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const form = screen.getByRole('form', { name: 'Send report' })
+    await userEvent.click(within(form).getByLabelText('By email'))
+    await userEvent.type(await within(form).findByLabelText('Email addresses'), 'x@gmail.example')
+    await userEvent.click(within(form).getByRole('button', { name: 'Send email' }))
+    expect(await within(form).findByRole('alert')).toHaveTextContent('Email can only go to co.example addresses')
   })
 })
 
