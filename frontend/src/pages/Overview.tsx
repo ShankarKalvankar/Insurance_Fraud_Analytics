@@ -5,7 +5,7 @@ import { api } from '../lib/api'
 import { chartColors, tipStyle, useTheme } from '../lib/themeContext'
 import { num, pct, rupeesShort } from '../lib/format'
 import type { ModelMetrics, Overview as OverviewData } from '../lib/types'
-import { IconBell, IconClaims, IconCoins, IconInfo, IconWarning } from '../components/icons'
+import { IconBell, IconClaims, IconCoins, IconWarning } from '../components/icons'
 import { Card, ErrorBox, PageHeader, Spinner, Stat, TableView } from '../components/ui'
 
 const compact = (v: number) => (v >= 10_000 ? `${Math.round(v / 1000)}K` : v.toLocaleString('en-IN'))
@@ -18,7 +18,7 @@ export default function Overview() {
   const header = <PageHeader title="Overview" description="Portfolio risk at a glance: how many claims came in, how many are High risk, and where they come from." />
   if (q.isPending) return <div className="space-y-6">{header}<Spinner /></div>
   if (q.isError) return <div className="space-y-6">{header}<ErrorBox error={q.error} retry={() => q.refetch()} /></div>
-  const { kpis, by_hospital, by_procedure, monthly, settings } = q.data
+  const { kpis, by_hospital, by_procedure, monthly } = q.data
   const hospitals = [...by_hospital].sort((a, b) => b.flag_rate - a.flag_rate)
   const procedures = [...by_procedure].sort((a, b) => b.flag_rate - a.flag_rate).slice(0, 8)
   const axis = { tick: { fontSize: 11, fill: C.axis }, tickLine: false, axisLine: { stroke: C.baseline } }
@@ -62,13 +62,6 @@ export default function Overview() {
           icon={<IconBell className="h-[18px] w-[18px]" />} tone="amber" />
         <Stat label="Total claimed" value={rupeesShort(kpis.total_claimed)} hint="Across all claims in the warehouse"
           icon={<IconCoins className="h-[18px] w-[18px]" />} tone="emerald" />
-      </div>
-
-      <div className="flex gap-3 rounded-xl border border-blue-100 bg-blue-50/60 p-3.5 text-xs leading-relaxed text-slate-600">
-        <IconInfo className="h-4 w-4 shrink-0 text-blue-600" />
-        <p>
-          High = hybrid score ≥ {settings.risk_high_hybrid.toFixed(1)}, Medium ≥ {settings.risk_medium_hybrid.toFixed(1)} (score = {Math.round(settings.hybrid_ml_weight * 100)}% ML percentile{settings.hybrid_ml_weight < 1 ? ` + ${Math.round((1 - settings.hybrid_ml_weight) * 100)}% rule score` : '; the rule score is shown as an explanation, not added'}). Cut-offs come from validation data only (High = cost-optimal, Medium = the level where High + Medium catch 60% of validation frauds) and are editable settings. <Link className="link" to="/model">Model monitor</Link>
-        </p>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
