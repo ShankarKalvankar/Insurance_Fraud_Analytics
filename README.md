@@ -39,13 +39,14 @@ The agent graph: `score -> (cleared? stop) -> enrich -> doc_check -> investigate
 backend/app/{ml,agent,routers,services}   scoring, agent, API
 backend/scripts                           ingest, train, score, metrics, checks (repro, bench, gap analysis, real-LLM check)
 backend/tests                             291 tests (pytest)
-frontend/src                              pages, components, 83 tests (vitest)
+frontend/src                              pages, components, 86 tests (vitest)
 Data/ (input, never written)   var/ (generated, git-ignored)   .env (secrets, git-ignored)
 ```
 
 ## Look and feel
 
 - **App shell:** a dark sidebar grouped into *Monitor* (Overview, Claims, Live claims, Alerts), *Investigate* (Upload, Agent runs) and *Governance* (Model monitor, Audit); a top bar with where you are, the LLM in use (amber *Mock LLM* chip when it is the mock), the light/dark switch and your user name. On narrow screens the sidebar becomes a menu.
+- **Photo band:** every page title sits on a dark band showing a blurred office at dusk, and the page's first cards sit across the band's lower edge. The top bar is see-through over the photo and turns solid when you scroll. The sign-in page uses the same picture full screen, with a slow zoom, and the form in a card on top. The picture is our own, not a stock photo: `frontend/scripts/make_hero_image.py` draws it from simple shapes and blurs them, and gives the same file on every run (`.venv/bin/python frontend/scripts/make_hero_image.py` rewrites `frontend/src/assets/hero-office.jpg`). The band is dark in both themes, and a navy overlay plus a soft text shadow keep the title readable over the brighter parts of the photo.
 - **Motion:** pages fade in; tiles and cards enter one after another; numbers count up once; bars grow in; the agent's steps show a spinner while running, a check that pops in when done, and a soft glow on the decision form while it waits for you; toasts slide in with a countdown bar. All of it is CSS or a few lines of script (no animation library) and it switches off when the system setting *reduce motion* is on.
 - **Charts:** one measure per chart (the old monthly chart with two y-axes was split in two), solid hairline grids, thin bars rounded at the data end, and a *Table view* under each chart with the same numbers. Series colours come from a palette checked with a colour-vision validator on both the light card (#ffffff) and the dark card (#0f172a); every check passes, contrast included.
 - Not checked in a real browser on this server (there is none); the layout was checked through the tests and a production build. Look at it in yours.

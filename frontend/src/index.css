@@ -26,6 +26,8 @@
   --color-shell-text: #9ba7c3;
   --color-shell-muted: #64708d;
   --color-shell-strong: #eef2ff;
+  /* secondary text on the photo band and the sign-in photo (dark in both themes) */
+  --color-hero-muted: #aeb9d1;
 
   /* chart series, checked with the dataviz palette validator (all checks pass):
      light on #ffffff, dark on the dark card colour #0f172a (dark values in .dark below) */
@@ -52,6 +54,7 @@
   --animate-attention: attention 2.4s ease-in-out 3;
   --animate-drift: drift 22s ease-in-out infinite alternate;
   --animate-drift-slow: drift 30s ease-in-out infinite alternate-reverse;
+  --animate-ken-burns: ken-burns 45s ease-in-out infinite alternate;
 
   @keyframes page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
   @keyframes fade-up { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
@@ -65,6 +68,7 @@
   @keyframes toast-timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
   @keyframes attention { 0%, 100% { box-shadow: 0 0 0 0 rgb(245 158 11 / 0); } 50% { box-shadow: 0 0 0 6px rgb(245 158 11 / 0.22); } }
   @keyframes drift { from { transform: translate3d(0, 0, 0) scale(1); } to { transform: translate3d(48px, -36px, 0) scale(1.18); } }
+  @keyframes ken-burns { from { transform: scale(1.02); } to { transform: scale(1.12) translate3d(-1.5%, -1%, 0); } }
   @keyframes draw { to { stroke-dashoffset: 0; } }
   @keyframes live-ping { 75%, 100% { transform: scale(2.4); opacity: 0; } }
 }
@@ -192,6 +196,9 @@
   .btn-danger-outline { @apply border border-red-200 bg-white text-red-700 hover:border-red-300 hover:bg-red-50; }
   .btn-sm { @apply gap-1 rounded-md px-2 py-1 text-xs; }
   .btn-icon { @apply grid h-9 w-9 place-items-center rounded-lg p-0 text-slate-500 hover:bg-slate-100 hover:text-slate-900; }
+  /* quiet buttons on the dark top bar and the photo band (after .btn-icon / .btn-ghost so it wins) */
+  .btn-on-dark { color: var(--color-shell-text); }
+  .btn-on-dark:hover { background-color: rgb(255 255 255 / 0.08); color: var(--color-shell-strong); }
 
   /* form controls */
   .field {
@@ -240,6 +247,23 @@
   /* "live" dot */
   .live-dot { @apply relative inline-flex h-2 w-2 rounded-full bg-emerald-500; }
   .live-dot::after { content: ""; @apply absolute inset-0 rounded-full bg-emerald-500; animation: live-ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite; }
+
+  /* The photo band behind the page headers (Layout) and the sign-in page: our own blurred "office at dusk" picture
+     (made by frontend/scripts/make_hero_image.py, no stock photo) under a navy overlay that is darkest on the left,
+     where the text sits, and lets the city lights show on the right. Dark in both themes. */
+  .hero-photo {
+    background-color: #0a1222;
+    background-image:
+      linear-gradient(90deg, rgb(6 11 23 / 0.9) 0%, rgb(6 11 23 / 0.8) 45%, rgb(6 11 23 / 0.5) 100%),
+      linear-gradient(180deg, rgb(6 11 23 / 0.35) 0%, rgb(6 11 23 / 0) 40%, rgb(6 11 23 / 0.5) 100%),
+      url("./assets/hero-office.jpg");
+    background-size: cover;
+    background-position: center 48%;
+  }
+  /* a soft dark halo keeps text readable where it crosses a bright light in the picture */
+  .hero-text { text-shadow: 0 1px 2px rgb(6 11 23 / 0.5), 0 0 18px rgb(6 11 23 / 0.55); }
+  .page-hero .link { color: #93c5fd; }
+  .page-hero .link:hover { color: #bfdbfe; }
 
   /* the case report */
   .prose-report h2 { @apply text-base font-semibold text-slate-900; }

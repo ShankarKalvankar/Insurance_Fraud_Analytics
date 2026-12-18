@@ -93,7 +93,7 @@ export default function Claims() {
               </button>
             ))}
           </div>
-          <div ref={scrollRef} className="h-[calc(100vh-20rem)] min-h-80 overflow-y-auto" role="table" aria-rowcount={total}>
+          <div ref={scrollRef} className="h-[calc(100vh-21.5rem)] min-h-80 overflow-y-auto" role="table" aria-rowcount={total}>
             {!first.isPending && total === 0 && <div className="p-6"><Empty title="No claims match these filters.">Remove a filter, or reset them all.</Empty></div>}
             <div style={{ height: virt.getTotalSize(), position: 'relative' }}>
               {items.map((it) => {

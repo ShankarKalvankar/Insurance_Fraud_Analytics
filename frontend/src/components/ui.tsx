@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
+import { HeroSlotContext } from '../lib/heroContext'
 import { prefersReducedMotion } from '../lib/motion'
 import type { RiskBand } from '../lib/types'
 import { IconInbox, IconWarning } from './icons'
@@ -36,16 +38,36 @@ export function Badge({ tone = 'slate', children, className = '' }: { tone?: Ton
   return <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ${TONE[tone]} ${className}`}>{children}</span>
 }
 
-/** The page title row: heading, one line on what the page is for, and the page's main actions on the right. */
-export function PageHeader({ title, description, actions }: { title: ReactNode; description?: ReactNode; actions?: ReactNode }) {
-  return (
-    <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+/** The page title row: heading, one line on what the page is for, and the page's main actions on the right.
+ *  Inside the app shell it renders on the dark photo band at the top (a portal into Layout's band), so its text is
+ *  light in both themes. With `overlap` (the default) the page's first block moves up to sit across the band's lower
+ *  edge, so that block must be solid (a card, a table, a skeleton): text placed straight on the band would be dark on
+ *  dark. `eyebrow` is a line above the title (e.g. a back link); `meta` sits next to the title (e.g. badges). */
+export function PageHeader({ title, description, actions, eyebrow, meta, overlap = true }: {
+  title: ReactNode; description?: ReactNode; actions?: ReactNode; eyebrow?: ReactNode; meta?: ReactNode; overlap?: boolean
+}) {
+  const slot = useContext(HeroSlotContext)
+  const body = (
+    <div className={`animate-fade-up flex flex-wrap items-end justify-between gap-x-6 gap-y-4 pt-7 ${overlap ? 'pb-[5.75rem]' : 'pb-9'}`}>
       <div className="min-w-0">
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">{title}</h1>
-        {description && <p className="mt-1 max-w-3xl text-sm text-slate-500">{description}</p>}
+        {eyebrow && <div className="hero-text mb-2 text-[13px] text-hero-muted">{eyebrow}</div>}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="hero-text text-[26px] leading-tight font-semibold tracking-tight text-shell-strong">{title}</h1>
+          {meta}
+        </div>
+        {description && <p className="hero-text mt-2 max-w-3xl text-[15px] leading-relaxed text-hero-muted">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
+  )
+  if (slot === undefined) return <div className="page-hero rounded-xl bg-shell px-6">{body}</div> // no shell (tests): a dark block in place
+  if (slot === null) return null
+  return (
+    <>
+      {createPortal(body, slot)}
+      {/* pulls the next block up by 5rem (main's 1.5rem top padding + 3.5rem into the band) */}
+      {overlap && <div aria-hidden="true" className="-mb-20" />}
+    </>
   )
 }
 
@@ -192,7 +214,7 @@ export function Spinner({ text = 'Loading…', rows = 5 }: { text?: string; rows
 /** A friendly "nothing here" box, optionally with the next step. */
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <div className="animate-fade-in rounded-xl border border-dashed border-slate-300 bg-white/60 px-6 py-10 text-center">
+    <div className="animate-fade-in rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center">
       <span className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-full bg-slate-100 text-slate-400"><IconInbox /></span>
       <p className="text-sm font-medium text-slate-800">{title}</p>
       {children && <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">{children}</p>}

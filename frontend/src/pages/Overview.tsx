@@ -15,8 +15,9 @@ export default function Overview() {
   const C = chartColors(theme)
   const q = useQuery({ queryKey: ['overview'], queryFn: () => api<OverviewData>('/overview') })
   const m = useQuery({ queryKey: ['model-metrics'], queryFn: () => api<ModelMetrics>('/model/metrics') })
-  if (q.isPending) return <Spinner />
-  if (q.isError) return <ErrorBox error={q.error} retry={() => q.refetch()} />
+  const header = <PageHeader title="Overview" description="Portfolio risk at a glance: how many claims came in, how many are High risk, and where they come from." />
+  if (q.isPending) return <div className="space-y-6">{header}<Spinner /></div>
+  if (q.isError) return <div className="space-y-6">{header}<ErrorBox error={q.error} retry={() => q.refetch()} /></div>
   const { kpis, by_hospital, by_procedure, monthly, settings } = q.data
   const hospitals = [...by_hospital].sort((a, b) => b.flag_rate - a.flag_rate)
   const procedures = [...by_procedure].sort((a, b) => b.flag_rate - a.flag_rate).slice(0, 8)
@@ -50,7 +51,7 @@ export default function Overview() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Overview" description="Portfolio risk at a glance: how many claims came in, how many are High risk, and where they come from." />
+      {header}
 
       <div className="stagger grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Stat label="Claims" value={num(kpis.total_claims)} hint={`${num(kpis.health_claims)} health, ${num(kpis.scored_claims)} scored`}

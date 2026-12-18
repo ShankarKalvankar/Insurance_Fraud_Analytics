@@ -37,12 +37,13 @@ export default function Login() {
   }
 
   return (
-    <div className="grid min-h-screen lg:grid-cols-[1.1fr_1fr]">
-      <aside className="relative hidden flex-col justify-between overflow-hidden bg-shell p-10 lg:flex xl:p-14">
-        <div aria-hidden="true" className="animate-drift absolute -top-40 -left-32 h-[30rem] w-[30rem] rounded-full bg-brand-600/35 blur-3xl" />
-        <div aria-hidden="true" className="animate-drift-slow absolute -right-24 -bottom-48 h-[32rem] w-[32rem] rounded-full bg-indigo-500/25 blur-3xl" />
-        <div aria-hidden="true" className="absolute inset-0 opacity-[0.07] [background-image:linear-gradient(to_right,#fff_1px,transparent_1px),linear-gradient(to_bottom,#fff_1px,transparent_1px)] [background-size:44px_44px] [mask-image:radial-gradient(ellipse_at_center,black_30%,transparent_75%)]" />
+    // The whole page sits on the blurred office picture (dark in both themes); the form is a card on top of it.
+    <div className="relative isolate grid min-h-screen overflow-hidden bg-shell lg:grid-cols-[1.1fr_1fr]">
+      <div aria-hidden="true" className="hero-photo animate-ken-burns absolute inset-0 -z-10" />
+      <div aria-hidden="true" className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_75%_50%,rgb(6_11_23/0)_0%,rgb(6_11_23/0.45)_70%)]" />
+      <div aria-hidden="true" className="animate-drift absolute -top-40 -left-32 -z-10 h-[30rem] w-[30rem] rounded-full bg-brand-600/25 blur-3xl" />
 
+      <aside className="relative hidden flex-col justify-between p-10 lg:flex xl:p-14">
         <div className="relative flex items-center gap-3">
           <Logo className="h-10 w-10" />
           <div className="leading-tight">
@@ -52,30 +53,30 @@ export default function Login() {
         </div>
 
         <div className="relative max-w-md">
-          <h2 className="animate-fade-up text-3xl leading-tight font-semibold tracking-tight text-shell-strong xl:text-4xl">
+          <h2 className="hero-text animate-fade-up text-3xl leading-tight font-semibold tracking-tight text-shell-strong xl:text-4xl">
             Find the claims that need a closer look.
           </h2>
-          <p className="animate-fade-up mt-4 text-sm leading-relaxed text-shell-text [animation-delay:80ms]">
+          <p className="hero-text animate-fade-up mt-4 text-sm leading-relaxed text-hero-muted [animation-delay:80ms]">
             Every health claim gets a risk score with its reasons. The riskiest go to a person first, and the agent can gather the evidence for them.
           </p>
           <ul className="stagger mt-10 space-y-5">
             {POINTS.map((p) => (
               <li key={p.title} className="flex gap-4">
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[rgb(255_255_255/0.05)] text-brand-400 ring-1 ring-[rgb(255_255_255/0.1)]"><p.icon /></span>
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[rgb(255_255_255/0.07)] text-brand-400 ring-1 ring-[rgb(255_255_255/0.12)] backdrop-blur-sm"><p.icon /></span>
                 <div>
-                  <div className="text-sm font-semibold text-shell-strong">{p.title}</div>
-                  <div className="mt-0.5 text-[13px] leading-relaxed text-shell-text">{p.text}</div>
+                  <div className="hero-text text-sm font-semibold text-shell-strong">{p.title}</div>
+                  <div className="hero-text mt-0.5 text-[13px] leading-relaxed text-hero-muted">{p.text}</div>
                 </div>
               </li>
             ))}
           </ul>
         </div>
 
-        <p className="relative text-xs text-shell-muted">Demo platform on synthetic data. Scores rank claims for review; they are not findings of fraud.</p>
+        <p className="hero-text relative text-xs text-hero-muted">Demo platform on synthetic data. Scores rank claims for review; they are not findings of fraud.</p>
       </aside>
 
-      <main className="flex items-center justify-center bg-slate-50 p-6">
-        <form onSubmit={submit} className="animate-fade-up w-full max-w-sm">
+      <main className="flex items-center justify-center p-6">
+        <form onSubmit={submit} className="animate-fade-up w-full max-w-sm rounded-2xl bg-white p-7 shadow-[0_30px_60px_-20px_rgb(0_0_0/0.55)] ring-1 ring-[rgb(255_255_255/0.08)] sm:p-8">
           <div className="mb-8 flex items-center gap-3 lg:hidden">
             <Logo className="h-10 w-10" />
             <span className="text-base font-semibold">Fraud Analytics</span>

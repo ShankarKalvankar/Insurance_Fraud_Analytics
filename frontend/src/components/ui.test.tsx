@@ -1,12 +1,13 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthProvider } from '../lib/auth'
 import { setToken } from '../lib/api'
 import { ThemeProvider } from '../lib/theme'
 import { mockFetch, renderApp } from '../test-utils'
 import Layout from './Layout'
-import { CountUp, Sparkline, Stat, TableView } from './ui'
+import { CountUp, PageHeader, Sparkline, Stat, TableView } from './ui'
 
 /** The test setup reports "reduce motion"; these tests switch motion back on to check the count-up itself. */
 function allowMotion() {
@@ -120,5 +121,45 @@ describe('app shell', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
     await userEvent.click(screen.getByRole('link', { name: 'Alerts' }))
     expect(aside.className).toContain('-translate-x-full')
+  })
+
+  it('puts the page title on the photo band and keeps the page itself in main', () => {
+    mockFetch([['GET', /\/api\/health/, () => ({ llm_provider: 'mock' })], ['GET', /\/api\/me$/, () => ({ username: 'analyst' })]])
+    const page = (
+      <div className="space-y-6">
+        <PageHeader title="Overview" description="Portfolio risk at a glance" actions={<button>Export</button>} />
+        <p>Body text</p>
+      </div>
+    )
+    renderApp(<ThemeProvider><AuthProvider><Routes><Route element={<Layout />}><Route path="/" element={page} /></Route></Routes></AuthProvider></ThemeProvider>, '/')
+    const band = screen.getByTestId('page-hero')
+    expect(within(band).getByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument()
+    expect(within(band).getByText('Portfolio risk at a glance')).toBeInTheDocument()
+    expect(within(band).getByRole('button', { name: 'Export' })).toBeInTheDocument()
+    const main = screen.getByRole('main')
+    expect(within(main).getByText('Body text')).toBeInTheDocument()
+    expect(within(main).queryByRole('heading', { name: 'Overview' })).toBeNull()
+  })
+
+  it('the top bar is see-through over the photo and turns solid once the page scrolls', () => {
+    mockFetch([['GET', /\/api\/health/, () => ({ llm_provider: 'mock' })], ['GET', /\/api\/me$/, () => ({ username: 'analyst' })]])
+    shell('/')
+    const bar = screen.getByRole('banner')
+    expect(bar).not.toHaveAttribute('data-scrolled')
+    try {
+      Object.defineProperty(window, 'scrollY', { value: 120, configurable: true })
+      fireEvent.scroll(window)
+      expect(bar).toHaveAttribute('data-scrolled', 'true')
+    } finally {
+      Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
+      fireEvent.scroll(window)
+    }
+    expect(bar).not.toHaveAttribute('data-scrolled')
+  })
+
+  it('a page header outside the shell still shows in place', () => {
+    render(<PageHeader title="On its own" description="No shell around it" />)
+    expect(screen.getByRole('heading', { level: 1, name: 'On its own' })).toBeInTheDocument()
+    expect(screen.getByText('No shell around it')).toBeInTheDocument()
   })
 })

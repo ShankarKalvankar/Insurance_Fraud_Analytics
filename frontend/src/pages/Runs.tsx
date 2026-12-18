@@ -68,7 +68,7 @@ export default function Runs() {
     <div className="space-y-6">
       <PageHeader title="Agent runs" description="Every investigation the agent has run: its status, verdict, how long it took, and who started it."
         actions={
-        <label className="flex items-center gap-2 text-sm text-slate-600">Status{' '}
+        <label className="flex items-center gap-2 text-sm text-hero-muted">Status{' '}
           <select value={status} onChange={(e) => set('status', e.target.value)} className="field">
             <option value="">All</option>
             {STATUSES.map((s) => <option key={s} value={s}>{cap(s.replace(/_/g, ' '))}</option>)}

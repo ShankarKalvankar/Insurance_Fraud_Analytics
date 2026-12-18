@@ -31,7 +31,7 @@ export default function Alerts() {
     <div className="space-y-6">
       <PageHeader title="Alerts" description="Rule alerts raised on claims. Acknowledge one once you have looked at it; every acknowledgement is audited."
         actions={
-        <div className="flex flex-wrap gap-3 text-sm text-slate-600">
+        <div className="flex flex-wrap gap-3 text-sm text-hero-muted">
           <label>Status <select aria-label="Status" value={status} onChange={(e) => set('status', e.target.value)} className={sel}>
             <option value="open">Open</option><option value="acknowledged">Acknowledged</option><option value="all">All</option></select></label>
           <label>Severity <select aria-label="Severity" value={severity} onChange={(e) => set('severity', e.target.value)} className={sel}>

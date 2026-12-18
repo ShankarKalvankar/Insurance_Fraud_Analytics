@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../lib/api'
 import { dateTime, num, pct, rupees, shortDate } from '../lib/format'
@@ -6,7 +7,7 @@ import type { ClaimDetail as Detail, ClaimEvent, DocsResponse } from '../lib/typ
 import AgentPanel from '../components/AgentPanel'
 import DocumentViewer from '../components/DocumentViewer'
 import { RuleFactors, ShapBars, Timeline } from '../components/Explain'
-import { Badge, Card, ErrorBox, KV, RiskBadge, Spinner } from '../components/ui'
+import { Badge, Card, ErrorBox, KV, PageHeader, RiskBadge, Spinner } from '../components/ui'
 import { IconArrowLeft } from '../components/icons'
 
 export default function ClaimDetail() {
@@ -16,12 +17,16 @@ export default function ClaimDetail() {
   const ev = useQuery({ queryKey: ['claim-events', claimId], queryFn: () => api<ClaimEvent[]>(`/claims/${id}/events`) })
   const docs = useQuery({ queryKey: ['claim-docs', claimId], queryFn: () => api<DocsResponse>(`/claims/${id}/documents`) })
 
-  if (d.isPending) return <Spinner />
+  const header = (meta?: ReactNode) => (
+    <PageHeader eyebrow={<Link to="/claims" className="link inline-flex items-center gap-1"><IconArrowLeft className="h-4 w-4" />Claims queue</Link>}
+      title={claimId} meta={meta} />
+  )
+  if (d.isPending) return <div className="space-y-6">{header()}<Spinner /></div>
   if (d.isError) {
     const notFound = (d.error as { status?: number }).status === 404
     return (
-      <div className="space-y-3">
-        <Link to="/claims" className="link inline-flex items-center gap-1 text-sm"><IconArrowLeft className="h-4 w-4" />Claims queue</Link>
+      <div className="space-y-6">
+        {header()}
         {notFound ? <p className="rounded-xl border border-slate-200 bg-white p-6">Claim <strong>{claimId}</strong> was not found.</p> : <ErrorBox error={d.error} retry={() => d.refetch()} />}
       </div>
     )
@@ -31,19 +36,17 @@ export default function ClaimDetail() {
 
   return (
     <div className="space-y-6">
-      <Link to="/claims" className="link inline-flex items-center gap-1 text-sm"><IconArrowLeft className="h-4 w-4" />Claims queue</Link>
-      <div className="space-y-2">
-        <div className="eyebrow">Claim</div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">{claimId}</h1>
-          <RiskBadge band={scores?.risk_band} />
+      {/* the badges sit on the dark photo band, so each is a solid chip (no bare coloured text) */}
+      {header(
+        <>
+          {scores?.risk_band ? <RiskBadge band={scores.risk_band} /> : <Badge>Not scored</Badge>}
           {d.data.is_upload && <Badge tone="blue">Uploaded claim ({d.data.upload?.upload_id})</Badge>}
           {d.data.upload?.limited_data && <Badge tone="amber">⚠ Limited data</Badge>}
           {d.data.is_live_arrival && <Badge tone="blue">Live arrival, not yet in the warehouse</Badge>}
           <Badge>{s(claim.claim_status)}</Badge>
-          {scores?.flagged && <span className="text-sm font-medium text-red-700">Flagged for review</span>}
-        </div>
-      </div>
+          {scores?.flagged && <Badge tone="red">Flagged for review</Badge>}
+        </>,
+      )}
 
       {d.data.upload?.limited_data && (
         <div role="note" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">

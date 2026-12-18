@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/authContext'
+import { HeroSlotContext } from '../lib/heroContext'
 import { useTheme } from '../lib/themeContext'
 import { IconBell, IconChart, IconClaims, IconClose, IconFlow, IconGrid, IconLogout, IconMenu, IconMoon, IconPulse, IconShield, IconSun, IconUpload, Logo } from './icons'
 
@@ -57,6 +58,8 @@ export default function Layout() {
   const { theme, toggle } = useTheme()
   const { pathname } = useLocation()
   const [open, setOpen] = useState(false) // the sidebar as a drawer on small screens
+  const [hero, setHero] = useState<HTMLDivElement | null>(null) // where each page's PageHeader renders
+  const [scrolled, setScrolled] = useState(() => window.scrollY > 4) // the top bar turns solid once the photo scrolls away
   const me = useQuery({ queryKey: ['me'], queryFn: () => api<{ username: string }>('/me'), staleTime: Infinity, retry: false })
   const user = me.data?.username
   const here = where(pathname)
@@ -67,6 +70,12 @@ export default function Layout() {
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [open])
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 4)
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
 
   return (
     <div className="min-h-screen">
@@ -112,38 +121,51 @@ export default function Layout() {
       </aside>
 
       <div className="lg:pl-64">
-        <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/80 backdrop-blur-md">
+        {/* see-through over the photo band; solid dark once the page scrolls under it */}
+        <header data-scrolled={scrolled || undefined}
+          className={`sticky top-0 z-20 border-b transition-[background-color,border-color,box-shadow] duration-300 ${scrolled ? 'border-[rgb(255_255_255/0.08)] bg-[rgb(7_12_24/0.86)] shadow-[0_10px_30px_-12px_rgb(0_0_0/0.45)] backdrop-blur-md' : 'border-transparent bg-transparent'}`}>
           <div className="flex h-16 items-center gap-3 px-4 sm:px-6">
-            <button onClick={() => setOpen(true)} aria-label="Open menu" className="btn btn-icon lg:hidden"><IconMenu /></button>
+            <button onClick={() => setOpen(true)} aria-label="Open menu" className="btn btn-icon btn-on-dark lg:hidden"><IconMenu /></button>
             {here && (
               <nav aria-label="Breadcrumb" className="hidden min-w-0 items-center gap-1.5 text-sm sm:flex">
-                <span className="text-slate-500">{here.group}</span>
-                <span aria-hidden="true" className="text-slate-300">/</span>
-                <span className="truncate font-medium text-slate-800">{here.label}</span>
+                <span className="text-shell-text">{here.group}</span>
+                <span aria-hidden="true" className="text-shell-muted">/</span>
+                <span className="truncate font-medium text-shell-strong">{here.label}</span>
               </nav>
             )}
             <div className="ml-auto flex items-center gap-2">
               <ProviderChip />
               <button onClick={toggle} aria-pressed={theme === 'dark'} aria-label={theme === 'dark' ? 'Light theme' : 'Dark theme'}
-                title="Switch between light and dark theme" className="btn btn-icon">
+                title="Switch between light and dark theme" className="btn btn-icon btn-on-dark">
                 {theme === 'dark' ? <IconSun className="h-[18px] w-[18px] animate-scale-in" /> : <IconMoon className="h-[18px] w-[18px] animate-scale-in" />}
               </button>
-              <div className="mx-1 hidden h-6 w-px bg-slate-200 sm:block" aria-hidden="true" />
+              <div className="mx-1 hidden h-6 w-px bg-[rgb(255_255_255/0.14)] sm:block" aria-hidden="true" />
               {user && (
                 <span className="hidden items-center gap-2 sm:inline-flex">
-                  <span aria-hidden="true" className="grid h-8 w-8 place-items-center rounded-full bg-gradient-to-br from-brand-500 to-indigo-600 text-xs font-semibold text-on-brand uppercase">{user.slice(0, 2)}</span>
-                  <span className="text-sm font-medium text-slate-700">{user}</span>
+                  <span aria-hidden="true" className="grid h-8 w-8 place-items-center rounded-full bg-gradient-to-br from-brand-500 to-indigo-600 text-xs font-semibold text-on-brand uppercase ring-2 ring-[rgb(255_255_255/0.15)]">{user.slice(0, 2)}</span>
+                  <span className="text-sm font-medium text-shell-strong">{user}</span>
                 </span>
               )}
-              <button onClick={logout} className="btn btn-ghost px-2.5"><IconLogout className="h-[18px] w-[18px]" />Sign out</button>
+              <button onClick={logout} className="btn btn-ghost btn-on-dark px-2.5"><IconLogout className="h-[18px] w-[18px]" />Sign out</button>
             </div>
           </div>
         </header>
-        <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
-          <div key={pathname} className="animate-page-in">
-            <Outlet />
-          </div>
-        </main>
+
+        <HeroSlotContext.Provider value={hero}>
+          {/* The photo band: starts under the top bar and holds the page's title (PageHeader renders into it). It stays
+              put between pages, so only the title changes. With no PageHeader it is just the strip behind the top bar. */}
+          <section data-testid="page-hero" className="page-hero relative -mt-16 overflow-hidden pt-16">
+            <div aria-hidden="true" className="hero-photo absolute inset-0" />
+            <div aria-hidden="true" className="animate-drift-slow pointer-events-none absolute -top-32 right-[6%] h-80 w-80 rounded-full bg-[rgb(59_130_246/0.16)] blur-3xl" />
+            <div ref={setHero} className="relative mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8" />
+          </section>
+          {/* relative: painted above the band, so the first cards of a page can sit across its lower edge */}
+          <main className="relative mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
+            <div key={pathname} className="animate-page-in">
+              <Outlet />
+            </div>
+          </main>
+        </HeroSlotContext.Provider>
       </div>
     </div>
   )

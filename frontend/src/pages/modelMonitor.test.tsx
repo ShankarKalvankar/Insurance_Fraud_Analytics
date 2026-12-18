@@ -40,9 +40,10 @@ describe('Model monitor', () => {
   it('compares main, baseline and rules, marks the best values and tags every model with its role', async () => {
     const calls = mockFetch([['GET', /\/model\/metrics/, () => METRICS], ['GET', /threshold-sweep/, () => SWEEP]])
     renderApp(<ModelMonitor />)
-    expect(await screen.findByRole('heading', { name: 'Model monitor' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Model monitor' })).toBeInTheDocument() // the title shows while loading
+    expect(screen.getByRole('status')).toHaveTextContent('Loading model metrics…')
+    const main = (await screen.findByText('XGBoost, extended features')).closest('tr')!
     expect(calls[0].url).toContain('curves=true')
-    const main = screen.getByText('XGBoost, extended features').closest('tr')!
     expect(within(main).getByText('MAIN')).toBeInTheDocument()
     expect(within(main).getAllByText(/✓/).length).toBeGreaterThan(0) // best ROC / PR / recall@5% written out, not only coloured
     const base = screen.getByText('XGBoost, base features').closest('tr')!

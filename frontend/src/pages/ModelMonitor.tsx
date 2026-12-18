@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Card, Empty, ErrorBox, PageHeader, Segmented, Spinner, Stat, TableView } from '../components/ui'
 import { api } from '../lib/api'
@@ -33,20 +33,28 @@ const CURVES = [
 export default function ModelMonitor() {
   const m = useQuery({ queryKey: ['model-metrics-curves'], queryFn: () => api<ModelMetricsFull>('/model/metrics?curves=true') })
   const [dataset, setDataset] = useState<Dataset>('holdout_live_health')
-  if (m.isPending) return <Spinner text="Loading model metrics…" />
+  const header = (actions?: ReactNode) => (
+    <PageHeader title="Model monitor" description="How well the risk score ranks frauds, which signals it relies on, and what a different cut-off would do."
+      actions={actions} />
+  )
+  if (m.isPending) return <div className="space-y-6">{header()}<Spinner text="Loading model metrics…" /></div>
   if (m.isError) {
     const none = (m.error as { status?: number }).status === 404
-    return none
-      ? <Empty title="No trained model yet.">Run <code>python backend/scripts/train_models.py</code>, then <code>score_all.py</code>.</Empty>
-      : <ErrorBox error={m.error} retry={() => m.refetch()} />
+    return (
+      <div className="space-y-6">
+        {header()}
+        {none
+          ? <Empty title="No trained model yet.">Run <code>python backend/scripts/train_models.py</code>, then <code>score_all.py</code>.</Empty>
+          : <ErrorBox error={m.error} retry={() => m.refetch()} />}
+      </div>
+    )
   }
   const d = m.data
   const ev = d[dataset]
   return (
     <div className="space-y-6">
-      <PageHeader title="Model monitor" description="How well the risk score ranks frauds, which signals it relies on, and what a different cut-off would do."
-        actions={<Segmented label="Dataset" value={dataset} onChange={setDataset}
-          options={[['holdout_live_health', 'Holdout (9,347 claims, answer key)'], ['validation_time_split', 'Validation (time split)']] as const} />} />
+      {header(<Segmented label="Dataset" value={dataset} onChange={setDataset}
+        options={[['holdout_live_health', 'Holdout (9,347 claims, answer key)'], ['validation_time_split', 'Validation (time split)']] as const} />)}
 
       <div className="stagger grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Stat label="Main model" value={<span className="text-base">{d.model_version}</span>} hint={`trained ${dateTime(d.trained_at)} · seed ${d.seed}`} />
